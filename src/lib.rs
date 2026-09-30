@@ -15,6 +15,8 @@ pub struct Voucher {
     pub id: String,
     /// Expiry as unix seconds per host clock.
     pub valid_until: u64,
+    /// Sponsor-approved recipient binding, computed with `member_binding`.
+    pub member_binding: String,
     /// Sponsor signature over issuance bytes (64 bytes, host verifies with sponsor key).
     pub signature: Vec<u8>,
 }
@@ -30,12 +32,18 @@ pub enum Error {
 
 /// Canonical issuance bytes the sponsor signs.
 #[must_use]
-pub fn issuance_bytes(voucher_id: &str, valid_until: u64, community_id: &str) -> Vec<u8> {
+pub fn issuance_bytes(
+    voucher_id: &str,
+    valid_until: u64,
+    community_id: &str,
+    binding: &str,
+) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!([
-        "cvch.issuance.v1",
+        "cvch.issuance.v2",
         voucher_id,
         valid_until,
         community_id,
+        binding,
     ]))
     .expect("JSON serializes")
 }
@@ -46,15 +54,26 @@ pub fn verify(
     voucher: &Voucher,
     sponsor_key: &VerifyingKey,
     community_id: &str,
+    member_id: &[u8],
     now_secs: u64,
 ) -> Result<(), Error> {
-    if voucher.id.is_empty() || voucher.id.len() > 128 {
+    if voucher.id.is_empty()
+        || voucher.id.len() > 128
+        || member_id.is_empty()
+        || member_id.len() > 1024
+        || voucher.member_binding != member_binding(&receipt_id(&voucher.id), member_id)
+    {
         return Err(Error::Rejected);
     }
     if now_secs >= voucher.valid_until {
         return Err(Error::Rejected);
     }
-    let msg = issuance_bytes(&voucher.id, voucher.valid_until, community_id);
+    let msg = issuance_bytes(
+        &voucher.id,
+        voucher.valid_until,
+        community_id,
+        &voucher.member_binding,
+    );
     let sig = Signature::from_slice(&voucher.signature).map_err(|_| Error::Rejected)?;
     sponsor_key
         .verify(&msg, &sig)
@@ -114,7 +133,7 @@ pub fn redeem<S: SpendStore>(
     member_id: &[u8],
     now_secs: u64,
 ) -> Result<Redemption, Error> {
-    verify(voucher, sponsor_key, community_id, now_secs)?;
+    verify(voucher, sponsor_key, community_id, member_id, now_secs)?;
     let receipt = receipt_id(&voucher.id);
     if !store.try_claim(&receipt) {
         return Err(Error::Rejected);
@@ -163,10 +182,12 @@ mod tests {
 
     fn issue(sk: &SigningKey, id: &str, valid_until: u64, community: &str) -> Voucher {
         use ed25519_dalek::Signer;
-        let msg = issuance_bytes(id, valid_until, community);
+        let binding = member_binding(&receipt_id(id), b"m1");
+        let msg = issuance_bytes(id, valid_until, community, &binding);
         Voucher {
             id: id.into(),
             valid_until,
+            member_binding: binding,
             signature: sk.sign(&msg).to_bytes().to_vec(),
         }
     }
@@ -175,9 +196,9 @@ mod tests {
     fn verify_roundtrip_and_expiry() {
         let (sk, vk) = sponsor();
         let v = issue(&sk, "v-1", 2000, "alpha");
-        assert!(verify(&v, &vk, "alpha", 1000).is_ok());
-        assert_eq!(verify(&v, &vk, "alpha", 2000), Err(Error::Rejected));
-        assert_eq!(verify(&v, &vk, "beta", 1000), Err(Error::Rejected));
+        assert!(verify(&v, &vk, "alpha", b"m1", 1000).is_ok());
+        assert_eq!(verify(&v, &vk, "alpha", b"m1", 2000), Err(Error::Rejected));
+        assert_eq!(verify(&v, &vk, "beta", b"m1", 1000), Err(Error::Rejected));
     }
 
     #[test]
@@ -187,25 +208,37 @@ mod tests {
         // Empty and oversized ids.
         let mut bad = good.clone();
         bad.id = String::new();
-        assert_eq!(verify(&bad, &vk, "alpha", 1000), Err(Error::Rejected));
+        assert_eq!(
+            verify(&bad, &vk, "alpha", b"m1", 1000),
+            Err(Error::Rejected)
+        );
         bad = good.clone();
         bad.id = "x".repeat(129);
-        assert_eq!(verify(&bad, &vk, "alpha", 1000), Err(Error::Rejected));
+        assert_eq!(
+            verify(&bad, &vk, "alpha", b"m1", 1000),
+            Err(Error::Rejected)
+        );
         // Truncated, padded and garbage signatures.
         for sig in [vec![0u8; 63], vec![0u8; 65], vec![0xabu8; 64], vec![]] {
             bad = good.clone();
             bad.signature = sig;
-            assert_eq!(verify(&bad, &vk, "alpha", 1000), Err(Error::Rejected));
+            assert_eq!(
+                verify(&bad, &vk, "alpha", b"m1", 1000),
+                Err(Error::Rejected)
+            );
         }
         // Valid signature under another sponsor key.
         assert_eq!(
-            verify(&good, &other_sponsor(), "alpha", 1000),
+            verify(&good, &other_sponsor(), "alpha", b"m1", 1000),
             Err(Error::Rejected)
         );
         // Bit-flipped voucher id under the original signature.
         bad = good.clone();
         bad.id = "v-2".into();
-        assert_eq!(verify(&bad, &vk, "alpha", 1000), Err(Error::Rejected));
+        assert_eq!(
+            verify(&bad, &vk, "alpha", b"m1", 1000),
+            Err(Error::Rejected)
+        );
     }
 
     #[test]
@@ -218,8 +251,8 @@ mod tests {
     #[test]
     fn issuance_is_community_scoped() {
         assert_ne!(
-            issuance_bytes("v-1", 2000, "alpha"),
-            issuance_bytes("v-1", 2000, "beta")
+            issuance_bytes("v-1", 2000, "alpha", "binding"),
+            issuance_bytes("v-1", 2000, "beta", "binding")
         );
     }
 
@@ -289,6 +322,23 @@ mod tests {
         // Wrong community fails before any claim; the voucher stays live.
         assert_eq!(
             redeem(&mut store, &v, &vk, "beta", b"m1", 1000),
+            Err(Error::Rejected)
+        );
+        assert!(redeem(&mut store, &v, &vk, "alpha", b"m1", 1000).is_ok());
+    }
+    #[test]
+    fn interception_and_rebinding_fail_before_spending() {
+        let (sk, vk) = sponsor();
+        let v = issue(&sk, "intercepted", 2000, "alpha");
+        let mut store = TestStore::default();
+        assert_eq!(
+            redeem(&mut store, &v, &vk, "alpha", b"attacker", 1000),
+            Err(Error::Rejected)
+        );
+        let mut rebound = v.clone();
+        rebound.member_binding = member_binding(&receipt_id(&v.id), b"attacker");
+        assert_eq!(
+            redeem(&mut store, &rebound, &vk, "alpha", b"attacker", 1000),
             Err(Error::Rejected)
         );
         assert!(redeem(&mut store, &v, &vk, "alpha", b"m1", 1000).is_ok());
