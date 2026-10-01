@@ -202,7 +202,12 @@ fn member_size_boundaries_are_checked_before_spending() {
     let mut boundary = good;
     boundary.member_binding = member_binding(&receipt_id(&boundary.id), &member);
     boundary.signature = signer
-        .sign(&issuance_bytes(&boundary.id, 2000, "alpha", &boundary.member_binding))
+        .sign(&issuance_bytes(
+            &boundary.id,
+            2000,
+            "alpha",
+            &boundary.member_binding,
+        ))
         .to_bytes()
         .to_vec();
     let encoded = serde_json::to_vec(&boundary).unwrap();
