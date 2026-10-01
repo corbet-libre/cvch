@@ -1,9 +1,12 @@
-name: Manual selected checks
+name: Dependency and Rust checks
 
 # GHA is the primary gate; Crow (.crow/ccid.yaml, same .ci/ccid.toml selectors)
 # is the fallback. This workflow runs the selectors by hand for public source
 # consumers. Crow handles inputs that must remain on owned infrastructure.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
     inputs:
       checks:
@@ -21,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      REQUESTED_CHECKS: ${{ inputs.checks }}
+      REQUESTED_CHECKS: ${{ inputs.checks || 'rust' }}
       RUSTUP_TOOLCHAIN: stable
       CARGO_BUILD_JOBS: "2"
       RUST_TEST_THREADS: "2"
@@ -151,3 +154,14 @@ jobs:
           path: ${{ runner.temp }}/release-artifacts
           if-no-files-found: error
           retention-days: 14
+
+  dependency-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: python3 .github/check-first-party.py
+      - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0
+        with:
+          tool: cargo-deny
+      - run: cargo deny --locked check advisories
