@@ -1,9 +1,35 @@
 # cvch
 
-**One-use member-bound voucher redemption for cvld/cfrm admission.**
+**One-use member-bound voucher redemption for cvld admission.**
 
-`cfrm` owns who may sponsor and policy. `cvch` proves a voucher was validly
-redeemed for one member, once, without revealing sponsor identity.
+`cvld` community gatekeeping owns admission and sponsorship policy. `cvch`
+checks one signed voucher and calls a host-owned atomic spend port. Its
+attestation contains the recipient binding and expiry, without the voucher ID
+or sponsor key.
+
+## Scope
+
+Home: `cvld` → `cmty` → `cgts`. One voucher mechanism handles member, admin,
+organisation and event issuers; quotas and expiry requirements are `crbk`
+settings. Provider ordering and fallback belong to `cfbk`. This leaf does not
+manage Forum rooms, create an issuer directory or persist a sponsor graph.
+
+A successful `redeem` depends on the caller's authentic recipient/community,
+approved sponsor key and a durable atomic `SpendStore`. The included test store
+is an actual in-memory set: it validates the call order and one-use behavior
+within a process, without establishing crash recovery or multi-process safety.
+A production adapter must provide those properties through the storage owner
+and `crlt`. Attestation privacy is narrower than end-to-end sponsor anonymity;
+the verifier receives a sponsor key and this is not a blind-signature protocol.
+
+## Dependency choices
+
+Ed25519-Dalek verifies actual sponsor signatures, RustCrypto `sha2` supplies
+SHA-256 receipt/binding derivation, and Serde JSON preserves the existing
+versioned wire arrays. These established implementations cover the required
+operations without local cryptographic primitives or another signature suite.
+The fixture tests execute natively and on actual Node Wasm. See
+[the contract](docs/CONTRACT.md) for expiry and persistence requirements.
 
 ## License
 
@@ -21,3 +47,9 @@ intercepting a voucher or replacing its binding does not authorize redemption.
 The host atomically spends the receipt only after this check. Redemption expiry
 is a deadline for using the invitation, not the member's gate validity; the
 community's rulebook supplies that separate lifetime.
+
+## Continuous verification
+
+Dependency updates follow main and are tested against one CI-resolved lockfile.
+Line and branch coverage target 100%; failures remain blocking. See
+[the coverage contract](docs/COVERAGE.md) for measurement and exclusions.

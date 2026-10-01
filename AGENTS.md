@@ -4,8 +4,8 @@ Write all code comments and documentation in English.
 
 ## Product boundary
 
-- cvch is a reusable voucher helper for cvld/cfrm admission. cfrm owns
-  community rules (who may sponsor, quotas, expiry policy); cvch proves
+- cvch is a reusable voucher helper under cvld/cmty/cgts. crbk owns
+  community rules (who may sponsor, quotas, expiry policy); cvch checks
   one-use member-bound redemption without revealing sponsor identity to
   the operator or the redeemer graph.
 - Sponsor identity must never enter attestation output, logs, errors or
