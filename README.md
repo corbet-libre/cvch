@@ -31,6 +31,22 @@ operations without local cryptographic primitives or another signature suite.
 The fixture tests execute natively and on actual Node Wasm. See
 [the contract](docs/CONTRACT.md) for expiry and persistence requirements.
 
+Role invitations use the original `csgn` COSE verifier and Policy's existing
+persistent signer. `role::issuance_bytes` binds target community, recipient,
+role, purpose and protected lifetime. `role::verify` produces an opaque unspent
+value; the host must atomically spend its original receipt with a resumable
+lifecycle record before applying a role. `role::redeem` delegates the spend
+to the original host port. Neither result manufactures membership.
+
+The three purposes are first-root bootstrap, founder admin and root-board
+membership. The last is scoped to `root` and verified only under the common
+root Policy ring: using a source community's COSE issuer would reveal that
+community. No source community/sponsor field exists. The service checks live
+admin authority before each 30-day issue/renewal and does not store a sponsor
+graph. First-root bootstrap keeps a community being created until actual
+passport/passkey redemption. Those service transactions are not supplied by
+this pure leaf or claimed by its in-memory spend fixture.
+
 ## License
 
 Copyright 2026 Julian Y. Richard Corbet. Licensed under

@@ -8,6 +8,9 @@
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 
+/// Role/context-bound invitations using the original shared COSE verifier.
+pub mod role;
+
 /// Voucher as issued by a sponsor. The code is presented once by the redeemer.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Voucher {
