@@ -1,4 +1,4 @@
-//! One-use member-bound voucher redemption with sponsor unlinkability.
+//! Authenticated vouchers with minimal output and caller-owned usage state.
 //!
 //! The sponsor signs a voucher code off-band. The redeemer presents it once,
 //! bound to their member id. The host owns atomic single-use storage; the

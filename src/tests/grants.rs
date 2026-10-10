@@ -301,3 +301,31 @@ fn simulation_uses_real_verification_and_projection_without_claiming() {
             .is_ok()
     );
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn nested_encoding_and_blinding_namespaces_are_explicit() {
+    let mut first = grant();
+    first.extensions.insert(
+        "nested".into(),
+        serde_json::from_str(r#"{"z":{"b":2,"a":1},"a":18446744073709551615}"#).unwrap(),
+    );
+    let mut reordered = first.clone();
+    reordered.extensions.insert(
+        "nested".into(),
+        serde_json::from_str(r#"{"a":18446744073709551615,"z":{"a":1,"b":2}}"#).unwrap(),
+    );
+    assert_eq!(signing_bytes(&first), signing_bytes(&reordered));
+    assert!(
+        String::from_utf8(signing_bytes(&first))
+            .unwrap()
+            .contains("18446744073709551615")
+    );
+    let baseline = service().blind("grant-identity", b"same");
+    for alternate in [
+        Service::new(key().verifying_key(), "other-issuer".into(), vec![9; 32]).unwrap(),
+        Service::new(key().verifying_key(), "issuer".into(), vec![8; 32]).unwrap(),
+    ] {
+        assert_ne!(baseline, alternate.blind("grant-identity", b"same"));
+    }
+}
