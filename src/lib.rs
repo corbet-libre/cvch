@@ -5,11 +5,16 @@
 //! library owns format, expiry, member binding and attestation bytes without
 //! sponsor identity.
 
+#![forbid(unsafe_code)]
+
+/// General reusable vouchers with caller-selected entitlements and usage ceilings.
+pub mod grants;
+
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 /// Voucher as issued by a sponsor. The code is presented once by the redeemer.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Voucher {
     /// Opaque voucher id, unique per issuance.
     pub id: String,

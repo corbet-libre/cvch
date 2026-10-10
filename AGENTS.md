@@ -1,27 +1,18 @@
 # Agent instructions
 
-Write all code comments and documentation in English.
+Write all comments and documentation in English. cvch is reusable voucher
+expertise. The host chooses rules, scope, entitlement meanings, projections and
+persistence. No direct database/file cache, hidden environment lookup or raw
+payload journal. Owned Rust forbids unsafe code; use maintained crypto libraries.
 
-## Product boundary
+Preserve legacy v2 single-use/member-bound behavior. General v3 signed grants
+have explicit issuer and caller ceilings; caller rules can tighten but cannot
+increase signed authorization. Atomic replay/quota storage belongs to the host.
+Complete output is opt-in and RAM-only; default errors/Debug reveal no payload.
+Do not claim blind issuance or cryptographic issuer unlinkability: the verifier
+knows its configured issuer. Minimal attestation output omits issuer identity.
 
-- cvch is a reusable voucher helper under cvld/cmty/cgts. crbk owns
-  community rules (who may sponsor, quotas, expiry policy); cvch checks
-  one-use member-bound redemption without revealing sponsor identity to
-  the operator or the redeemer graph.
-- Sponsor identity must never enter attestation output, logs, errors or
-  fixtures. One voucher redeems once; concurrent attempts cannot both
-  succeed — the host owns the atomic store (issue-once semantics like
-  cvld receiptStore). Device count must not multiply redemptions.
-- This crate is LGPL-3.0-only WITH LGPL-3.0-linking-exception: combined works
-  may link statically or dynamically without relinking duties; library
-  modifications stay LGPL. Do not add implementation code available
-  only under the full GPL or AGPL.
-- No live issuance in tests. Fixtures only.
-
-## Quality boundary
-
-- `cargo fmt --check`, `cargo clippy --all-targets` (no warnings),
-  `cargo test` — all green before every commit. No local workstation
-  builds per task status; use GHA, Crow fallback while GHA is down.
-- Validate single-use atomicity hooks, member binding, expiry, sponsor
-  unlinkability and uniform errors with fixtures.
+No live issuance, provider calls, paid operations, deployment or registry release.
+Format locally; compile/test on Crow, preserving fmt, strict clippy, real native
+and Wasm tests and complete source coverage. Latest compatible dependencies,
+first-party main, no exact manifest pins. LGPL with existing linking exception.

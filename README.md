@@ -1,55 +1,76 @@
-# cvch
+# cvch — reusable voucher expertise
 
-**One-use member-bound voucher redemption for cvld admission.**
+Authenticated vouchers and caller-selected entitlements, with opaque atomic
+usage records and explicit information projection. No database connections or
+hidden persistence. The issuer signs with maintained Ed25519; the application
+chooses what a voucher means and what to retain.
 
-`cvld` community gatekeeping owns admission and sponsorship policy. `cvch`
-checks one signed voucher and calls a host-owned atomic spend port. Its
-attestation contains the recipient binding and expiry, without the voucher ID
-or sponsor key.
+| Format | Usage contract |
+|---|---|
+| Existing v2 `Voucher` | Existing member-bound single-use `redeem` remains unchanged. |
+| New v3 `grants::Grant` | Signed scope, time period, optional recipient, issuer use ceiling, arbitrary entitlements and extensions. Caller may tighten the ceiling and request specific fields. |
 
-## Scope
+A v2 voucher cannot become reusable by passing a different policy: v3 has a
+distinct signed domain and payload. No blind issuance, custody or transferable
+monetary balance is invented. The configured verifier knows the issuer key;
+minimal outputs omit it, which is not cryptographic issuer unlinkability.
 
-Home: `cvld` → `cmty` → `cgts`. One voucher mechanism handles member, admin,
-organisation and event issuers; quotas and expiry requirements are `crbk`
-settings. Provider ordering and fallback belong to `cfbk`. This leaf does not
-manage Forum rooms, create an issuer directory or persist a sponsor graph.
+## General flow
 
-A successful `redeem` depends on the caller's authentic recipient/community,
-approved sponsor key and a durable atomic `SpendStore`. The included test store
-is an actual in-memory set: it validates the call order and one-use behavior
-within a process, without establishing crash recovery or multi-process safety.
-A production adapter must provide those properties through the storage owner
-and `crlt`. Attestation privacy is narrower than end-to-end sponsor anonymity;
-the verifier receives a sponsor key and this is not a blind-signature protocol.
+An issuer creates a `Grant`, signs `grants::signing_bytes`, and supplies the wire
+object. Signing bytes sort all nested JSON objects through maintained serde_json;
+this exact versioned encoding is the owned format, not a claim of an external
+canonical-JSON standard. All integer fields retain their full integer precision.
+The verifier uses strict upstream Ed25519 verification and rejects malformed,
+expired, wrong-scope, wrong-recipient, excessive or incomplete grants before
+calling state. Hosts bound wire bodies before deserializing untrusted requests;
+the library additionally limits its signed payload to 64 KiB.
 
-## Dependency choices
+Configure `grants::Service` with the trusted issuer key, stable real issuer identity
+domain and an independent random blinding key of at least 32 bytes. Request the
+scope, opaque registration identity, optional recipient binding, ceiling and
+entitlement fields. `redeem` returns the selected fields and period after atomic
+reservation. Level/period are examples, not fixed application policy.
 
-Ed25519-Dalek verifies actual sponsor signatures, RustCrypto `sha2` supplies
-SHA-256 receipt/binding derivation, and Serde JSON preserves the existing
-versioned wire arrays. These established implementations cover the required
-operations without local cryptographic primitives or another signature suite.
-The fixture tests execute natively and on actual Node Wasm. See
-[the contract](docs/CONTRACT.md) for expiry and persistence requirements.
+`Usage::reserve` receives only a scoped HMAC comparison key, opaque registration,
+effective maximum, expiry and keyed terms digest. It atomically checks and reserves
+up to min(signed ceiling, caller ceiling), treating identical retries idempotently.
+Changed signed terms or effective ceilings under the same issuer ID fail closed.
+The host must preserve state across processes/restarts for the required replay
+horizon. Do not implement count-then-write. Quota windows, release and migration
+are caller policy; they must not silently rearm a still-valid grant.
 
-## License
+## Privacy, credentials and costs
 
-Copyright 2026 Julian Y. Richard Corbet. Licensed under
-[LGPL-3.0-only](LICENSES/LGPL-3.0-only.txt)
-[WITH LGPL-3.0-linking-exception](LICENSES/LGPL-3.0-linking-exception.txt),
-with the incorporated [GPL version 3](LICENSES/GPL-3.0-only.txt).
-Combined works may link statically or dynamically without relinking duties;
-library modifications stay LGPL.
-See [licensing notes](LICENSE.md).
+Minimal projection is normal. `Request::complete` explicitly returns the entire
+authenticated grant, including unknown issuer extension fields. All data stays in
+RAM; only the caller decides to persist requested information. Raw Grant and
+Redeemed have no Debug implementation. Operator secrets never enter output.
+Blinding keys have zeroizing owners; upstream memory copies, host swap and dumps
+remain host concerns. Rotating blinding keys or changing issuer identity domains
+requires a deliberate host state migration. Credential refresh does not create a
+new identity namespace by itself.
 
-The v2 sponsor signature includes `member_binding(receipt_id(id), member_id)`.
-The verifier receives the authenticated community-local recipient separately;
-intercepting a voucher or replacing its binding does not authorize redemption.
-The host atomically spends the receipt only after this check. Redemption expiry
-is a deadline for using the invitation, not the member's gate validity; the
-community's rulebook supplies that separate lifetime.
+`grants::preview` reports exact zero third-party service fee for local signature
+verification. CPU/hosting cost is separate. No network provider or remote price
+lookup is implicitly activated. Use cfbk to select eligible mechanisms; remote
+vendor voucher adapters need their own bound nonzero/zero/unknown fee declaration
+before becoming eligible for dispatch.
 
-## Continuous verification
+`grants::simulate` is an inert outcome for fixture/UI wiring; real offline tests
+can also sign dummy grants and execute the full verified transformation and
+atomic port with dummy keys. No external sandbox is needed for local Ed25519.
+Fixture keys must never be deployed as production trust anchors.
 
-Dependency updates follow main and are tested against one CI-resolved lockfile.
-Line and branch coverage target 100%; failures remain blocking. See
-[the coverage contract](docs/COVERAGE.md) for measurement and exclusions.
+## Integration arsenal and tests
+
+Built-in formats integrate maintained `ed25519-dalek`, `hmac`, `sha2`, serde and
+cfbk. Vendor coupon APIs, signed JWT/COSE vouchers and Privacy Pass credentials
+have different semantics: implement explicit adapters rather than reinterpret
+these formats. Privacy Pass verification belongs to cpps; payment collection to
+cpmt/crpt. A catalogue candidate is not a working vendor integration.
+
+Tests cover real signature verification, tampering, membership/recipient and
+scope binding, time limits, rich/minimal projections, duplicate/changed terms,
+concurrent X>1 claims and existing single-use behavior. Native and Wasm suites run
+on Crow. No live issuance, provider sandbox or billable operation was executed.
