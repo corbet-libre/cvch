@@ -71,11 +71,11 @@ fn projection_rich_output_and_general_atomic_limits() {
     let mut store = Store::default();
     let minimal = svc.redeem(&g, &request(), &mut store, 20).unwrap();
     assert_eq!(
-        minimal.entitlements,
+        *minimal.entitlements(),
         BTreeMap::from([("level".into(), serde_json::json!("gold"))])
     );
-    assert!(minimal.complete.is_none());
-    assert_eq!((minimal.valid_from, minimal.valid_until), (10, 100));
+    assert!(minimal.complete().is_none());
+    assert_eq!(minimal.period(), (10, 100));
     let rich = svc
         .redeem(
             &g,
@@ -88,7 +88,7 @@ fn projection_rich_output_and_general_atomic_limits() {
         )
         .unwrap();
     assert_eq!(
-        rich.complete.unwrap().extensions["future"]["all"],
+        rich.complete().unwrap().extensions["future"]["all"],
         "available"
     );
     assert!(
@@ -226,11 +226,6 @@ fn invalid_grants_do_not_burn_usage() {
     assert!(state.0.lock().unwrap().is_empty());
     assert!(Service::new(key().verifying_key(), "".into(), vec![0; 32]).is_err());
     assert!(Service::new(key().verifying_key(), "issuer".into(), vec![0; 31]).is_err());
-    assert!(simulate(true).accepted);
-    assert_eq!(
-        format!("{:?}", simulate(false)),
-        "Simulation { accepted: false }"
-    );
     assert_eq!(
         preview(
             Unit {
@@ -245,5 +240,64 @@ fn invalid_grants_do_not_burn_usage() {
         .unwrap()
         .atoms,
         0
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn simulation_uses_real_verification_and_projection_without_claiming() {
+    let svc = service();
+    for usage in [SimulatedUsage::Available, SimulatedUsage::IdenticalRetry] {
+        let simulated = svc.simulate(&grant(), &request(), usage, 20).unwrap();
+        assert_eq!(simulated.entitlements()["level"], "gold");
+        assert_eq!(simulated.period(), (10, 100));
+        assert!(simulated.complete().is_none());
+    }
+    let rich = svc
+        .simulate(
+            &grant(),
+            &Request {
+                complete: true,
+                ..request()
+            },
+            SimulatedUsage::Available,
+            20,
+        )
+        .unwrap();
+    assert_eq!(
+        rich.complete().unwrap().extensions["future"]["all"],
+        "available"
+    );
+    assert!(
+        svc.simulate(&grant(), &request(), SimulatedUsage::Rejected, 20)
+            .is_err()
+    );
+    assert!(
+        svc.simulate(&grant(), &request(), SimulatedUsage::Available, 100)
+            .is_err()
+    );
+    let mut invalid = grant();
+    invalid
+        .entitlements
+        .insert("level".into(), serde_json::json!("forged"));
+    assert!(
+        svc.simulate(&invalid, &request(), SimulatedUsage::Available, 20)
+            .is_err()
+    );
+    assert!(
+        svc.simulate(
+            &grant(),
+            &Request {
+                fields: &["missing"],
+                ..request()
+            },
+            SimulatedUsage::Available,
+            20
+        )
+        .is_err()
+    );
+    assert!(
+        svc.redeem(&grant(), &request(), &mut Store::default(), 20)
+            .is_ok()
     );
 }

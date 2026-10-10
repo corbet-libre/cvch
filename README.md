@@ -57,9 +57,10 @@ lookup is implicitly activated. Use cfbk to select eligible mechanisms; remote
 vendor voucher adapters need their own bound nonzero/zero/unknown fee declaration
 before becoming eligible for dispatch.
 
-`grants::simulate` is an inert outcome for fixture/UI wiring; real offline tests
-can also sign dummy grants and execute the full verified transformation and
-atomic port with dummy keys. No external sandbox is needed for local Ed25519.
+`grants::Service::simulate` verifies fixture signatures and applies the same
+scope, period, recipient and entitlement transformation as redemption. An explicit
+`SimulatedUsage` fixture models the host state outcome without invoking a state
+port. Its distinct output cannot be converted into a production `Redeemed`. No external sandbox is needed for local Ed25519.
 Fixture keys must never be deployed as production trust anchors.
 
 ## Integration arsenal and tests

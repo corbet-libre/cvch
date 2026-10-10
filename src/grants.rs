@@ -90,14 +90,27 @@ pub trait Usage {
 /// Domain result after authentication, projection and successful atomic reservation.
 /// Complete provider information remains a private transient value.
 pub struct Redeemed {
+    projection: Projection,
+}
+struct Projection {
+    entitlements: BTreeMap<String, serde_json::Value>,
+    valid_from: u64,
+    valid_until: u64,
+    complete: Option<Grant>,
+}
+impl Redeemed {
     /// Selected authenticated entitlements only.
-    pub entitlements: BTreeMap<String, serde_json::Value>,
-    /// Requested access period start.
-    pub valid_from: u64,
-    /// Requested access period end.
-    pub valid_until: u64,
-    /// Complete authenticated grant, only when explicitly requested.
-    pub complete: Option<Grant>,
+    pub fn entitlements(&self) -> &BTreeMap<String, serde_json::Value> {
+        &self.projection.entitlements
+    }
+    /// Authenticated validity period, with an exclusive end.
+    pub fn period(&self) -> (u64, u64) {
+        (self.projection.valid_from, self.projection.valid_until)
+    }
+    /// Complete authenticated payload, only when explicitly requested.
+    pub fn complete(&self) -> Option<&Grant> {
+        self.projection.complete.as_ref()
+    }
 }
 
 /// RAM-only verifier. Identity blinding is independent from the issuer signing key.
@@ -143,6 +156,51 @@ impl Service {
         store: &mut impl Usage,
         now: u64,
     ) -> Result<Redeemed, Error> {
+        let (projection, signed) = self.verify(grant, request, now)?;
+        let maximum = grant.maximum.min(request.maximum);
+        let key = self.blind(
+            "grant-identity",
+            &serde_json::to_vec(&[request.scope, &grant.id]).expect("strings serialize"),
+        );
+        let terms = self.blind(
+            "grant-terms",
+            &serde_json::to_vec(&(signed, maximum)).expect("bytes serialize"),
+        );
+        if !store.reserve(Claim {
+            key: &key,
+            registration: request.registration,
+            maximum,
+            valid_until: grant.valid_until,
+            terms: &terms,
+        }) {
+            return Err(Error::Rejected);
+        }
+        Ok(Redeemed { projection })
+    }
+    /// Verify a supplied fixture with the real signature, policy and projection
+    /// path. The explicit usage outcome models caller-owned atomic state; no
+    /// state port or provider is invoked and no production redemption is created.
+    pub fn simulate(
+        &self,
+        grant: &Grant,
+        request: &Request<'_>,
+        usage: SimulatedUsage,
+        now: u64,
+    ) -> Result<Simulation, Error> {
+        let (projection, _) = self.verify(grant, request, now)?;
+        match usage {
+            SimulatedUsage::Available | SimulatedUsage::IdenticalRetry => {
+                Ok(Simulation { projection })
+            }
+            SimulatedUsage::Rejected => Err(Error::Rejected),
+        }
+    }
+    fn verify(
+        &self,
+        grant: &Grant,
+        request: &Request<'_>,
+        now: u64,
+    ) -> Result<(Projection, Vec<u8>), Error> {
         if grant.id.is_empty()
             || grant.id.len() > 128
             || request.scope.is_empty()
@@ -178,30 +236,15 @@ impl Service {
                     .clone(),
             );
         }
-        let maximum = grant.maximum.min(request.maximum);
-        let key = self.blind(
-            "grant-identity",
-            &serde_json::to_vec(&[request.scope, &grant.id]).expect("strings serialize"),
-        );
-        let terms = self.blind(
-            "grant-terms",
-            &serde_json::to_vec(&(signed, maximum)).expect("bytes serialize"),
-        );
-        if !store.reserve(Claim {
-            key: &key,
-            registration: request.registration,
-            maximum,
-            valid_until: grant.valid_until,
-            terms: &terms,
-        }) {
-            return Err(Error::Rejected);
-        }
-        Ok(Redeemed {
-            entitlements,
-            valid_from: grant.valid_from,
-            valid_until: grant.valid_until,
-            complete: request.complete.then(|| grant.clone()),
-        })
+        Ok((
+            Projection {
+                entitlements,
+                valid_from: grant.valid_from,
+                valid_until: grant.valid_until,
+                complete: request.complete.then(|| grant.clone()),
+            },
+            signed,
+        ))
     }
 }
 
@@ -214,15 +257,32 @@ pub fn preview(unit: Unit, binding: String, valid_until: u64) -> Quote {
         valid_until,
     }
 }
-/// Local simulation result cannot construct a real redemption.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Simulation {
-    /// Configured dummy result.
-    pub accepted: bool,
+/// Explicit fixture for the host's atomic usage decision.
+pub enum SimulatedUsage {
+    /// A new registration fits within the authenticated and requested ceiling.
+    Available,
+    /// An identical registration and identical terms were previously reserved.
+    IdenticalRetry,
+    /// Exhausted, conflicting or unavailable host state refuses the claim.
+    Rejected,
 }
-/// Deterministic simulation has no signature, state or provider side effects.
-pub fn simulate(accepted: bool) -> Simulation {
-    Simulation { accepted }
+/// Verified fixture projection. Cannot construct a real redemption.
+pub struct Simulation {
+    projection: Projection,
+}
+impl Simulation {
+    /// Selected fixture entitlements, using the real projection path.
+    pub fn entitlements(&self) -> &BTreeMap<String, serde_json::Value> {
+        &self.projection.entitlements
+    }
+    /// Fixture validity period, with an exclusive end.
+    pub fn period(&self) -> (u64, u64) {
+        (self.projection.valid_from, self.projection.valid_until)
+    }
+    /// Complete fixture payload, only when explicitly requested.
+    pub fn complete(&self) -> Option<&Grant> {
+        self.projection.complete.as_ref()
+    }
 }
 
 #[cfg(test)]
