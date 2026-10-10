@@ -74,7 +74,7 @@ cpmt/crpt. A catalogue candidate is not a working vendor integration.
 Tests cover real signature verification, tampering, membership/recipient and
 scope binding, time limits, rich/minimal projections, duplicate/changed terms,
 concurrent X>1 claims and existing single-use behavior. Native and Wasm suites run
-on Crow. No live issuance, provider sandbox or billable operation was executed.
+in CI. No live issuance, provider sandbox or billable operation was executed.
 
 See the [mechanism and credential catalogue](docs/PROVIDERS.md) for implemented
 formats, researched upstream alternatives and their explicit adoption limits.
