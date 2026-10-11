@@ -10,6 +10,9 @@
 /// General reusable vouchers with caller-selected entitlements and usage ceilings.
 pub mod grants;
 
+/// Original purpose-bound role invitations authenticated by the Policy signer.
+pub mod role;
+
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 
