@@ -13,7 +13,7 @@ pub mod grants;
 /// Original purpose-bound role invitations authenticated by the Policy signer.
 pub mod role;
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 /// Voucher as issued by a sponsor. The code is presented once by the redeemer.
@@ -84,7 +84,7 @@ pub fn verify(
     );
     let sig = Signature::from_slice(&voucher.signature).map_err(|_| Error::Rejected)?;
     sponsor_key
-        .verify(&msg, &sig)
+        .verify_strict(&msg, &sig)
         .map_err(|_| Error::Rejected)?;
     Ok(())
 }
