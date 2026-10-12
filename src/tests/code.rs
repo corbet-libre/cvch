@@ -84,3 +84,31 @@ fn unencodable_vouchers_are_refused() {
     voucher.signature = vec![0; 63];
     assert!(voucher.to_code().is_err());
 }
+
+fn payload(version: u8, id: &[u8], binding: usize, signature: usize) -> String {
+    let mut bytes = vec![version];
+    bytes.extend_from_slice(&1u64.to_be_bytes());
+    bytes.push(u8::try_from(id.len()).unwrap());
+    bytes.extend_from_slice(id);
+    bytes.extend(vec![0xab; binding]);
+    bytes.extend(vec![1; signature]);
+    format!("{}{}", crate::code::PREFIX, crate::code::encode(&bytes))
+}
+
+#[test]
+fn malformed_payloads_are_rejected_after_a_valid_decoding() {
+    assert!(Voucher::from_code(&payload(1, b"id", 32, 64)).is_ok());
+    for case in [
+        payload(2, b"id", 32, 64),
+        payload(1, b"", 32, 64),
+        payload(1, &[b'x'; 129], 32, 64),
+        payload(1, b"id", 31, 64),
+        payload(1, b"id", 32, 65),
+        payload(1, &[0xff], 32, 64),
+        format!("{}{}", crate::code::PREFIX, crate::code::encode(&[1, 0, 0])),
+        format!("{}{}", crate::code::PREFIX, crate::code::encode(&[])),
+    ] {
+        assert!(Voucher::from_code(&case).is_err(), "{case}");
+    }
+    assert!(Voucher::from_code(&payload(1, &[b'x'; 128], 32, 64)).is_ok_and(|v| v.id.len() == 128));
+}
