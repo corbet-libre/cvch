@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+/// Canonical text form of a voucher for pasting or scanning.
+pub mod code;
+
 /// General reusable vouchers with caller-selected entitlements and usage ceilings.
 pub mod grants;
 

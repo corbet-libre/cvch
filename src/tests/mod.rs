@@ -216,3 +216,5 @@ fn member_size_boundaries_are_checked_before_spending() {
     assert_eq!(store.spent.len(), 1);
     assert_eq!(Error::Rejected.to_string(), "voucher rejected");
 }
+
+mod code;
