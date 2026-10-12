@@ -83,6 +83,12 @@ fn unencodable_vouchers_are_refused() {
     let mut voucher = fixed();
     voucher.signature = vec![0; 63];
     assert!(voucher.to_code().is_err());
+    let mut voucher = fixed();
+    voucher.id = "x".repeat(129);
+    assert!(voucher.to_code().is_err());
+    let mut voucher = fixed();
+    voucher.member_binding = "ab".into();
+    assert!(voucher.to_code().is_err());
 }
 
 fn payload(version: u8, id: &[u8], binding: usize, signature: usize) -> String {
