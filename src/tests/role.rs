@@ -34,7 +34,7 @@ fn invitation<'a>(binding: &'a str, purpose: Purpose) -> Invitation<'a> {
     }
 }
 
-fn signed(signer: &csgn::Signer, invitation: &Invitation<'_>) -> Vec<u8> {
+fn signed(signer: &mut csgn::Signer, invitation: &Invitation<'_>) -> Vec<u8> {
     signer
         .sign(
             csgn::Kind::Credential,
@@ -48,11 +48,11 @@ fn signed(signer: &csgn::Signer, invitation: &Invitation<'_>) -> Vec<u8> {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn original_receipt_binding_and_cose_support_the_two_operator_role_contexts() {
-    let signer = signer("root", 7);
+    let mut signer = signer("root", 7);
     let binding = member_binding(&receipt_id("opaque-fixture-code"), b"actual-member");
     for purpose in [Purpose::BootstrapRoot, Purpose::FounderAdmin] {
         let invitation = invitation(&binding, purpose);
-        let cose = signed(&signer, &invitation);
+        let cose = signed(&mut signer, &invitation);
         let context = Context {
             community: invitation.community,
             member: b"actual-member",
@@ -84,11 +84,11 @@ fn original_receipt_binding_and_cose_support_the_two_operator_role_contexts() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn wrong_role_recipient_community_issuer_and_time_never_spend() {
-    let signer = signer("root", 7);
+    let mut signer = signer("root", 7);
     let wrong_signer = self::signer("root", 8);
     let binding = member_binding(&receipt_id("opaque-fixture-code"), b"actual-member");
     let invitation = invitation(&binding, Purpose::BootstrapRoot);
-    let cose = signed(&signer, &invitation);
+    let cose = signed(&mut signer, &invitation);
     let mut store = Store::default();
     for case in 0..7 {
         let mut context = Context {
@@ -191,8 +191,8 @@ fn valid_cose_cannot_change_role_purpose_or_protected_metadata() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn root_board_refuses_transferable_cose_even_without_source_fields() {
-    let root = signer("root", 7);
-    let source = signer("source-fixture", 8);
+    let mut root = signer("root", 7);
+    let mut source = signer("source-fixture", 8);
     let binding = member_binding(&receipt_id("opaque-fixture-code"), b"root-pseudonym");
     let invitation = invitation(&binding, Purpose::RootBoardMember);
     let payload = issuance_bytes(&invitation).unwrap();
@@ -207,8 +207,15 @@ fn root_board_refuses_transferable_cose_even_without_source_fields() {
         purpose: Purpose::RootBoardMember,
         now: 1500,
     };
-    assert!(verify(&signed(&root, &invitation), root.key_ring(), &context).is_err());
-    assert!(verify(&signed(&source, &invitation), source.key_ring(), &context).is_err());
+    assert!(verify(&signed(&mut root, &invitation), root.key_ring(), &context).is_err());
+    assert!(
+        verify(
+            &signed(&mut source, &invitation),
+            source.key_ring(),
+            &context
+        )
+        .is_err()
+    );
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
