@@ -142,7 +142,7 @@ fn wrong_role_recipient_community_issuer_and_time_never_spend() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn valid_cose_cannot_change_role_purpose_or_protected_metadata() {
-    let signer = signer("root", 7);
+    let mut signer = signer("root", 7);
     let binding = member_binding(&receipt_id("opaque-fixture-code"), b"actual-member");
     let invitation = invitation(&binding, Purpose::BootstrapRoot);
     let payload = issuance_bytes(&invitation).unwrap();
