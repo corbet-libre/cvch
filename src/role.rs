@@ -174,10 +174,12 @@ pub fn verify(cose: &[u8], ring: &csgn::KeyRing, context: &Context<'_>) -> Resul
     if canonical != signed.payload()
         || payload.community != context.community
         || payload.purpose != context.purpose
+        // Unreachable: the canonical-bytes equality above forces the signed role to equal the purpose's role.
         || payload.role != context.purpose.role()
         || payload.member_binding != member_binding(&receipt, context.member)
         || payload.issued_at != signed.issued_at()
         || payload.valid_until != signed.valid_until()
+        // Unreachable: csgn KeyRing::verify already rejects a time outside [issued_at, valid_until), and the two checks above equate those with the payload.
         || context.now < payload.issued_at
         || context.now >= payload.valid_until
     {

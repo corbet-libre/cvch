@@ -35,3 +35,16 @@ The source gate requires a nonempty report, an exact file inventory matching the
 companion JSON, matching raw summary metadata, complete emitted branch counts
 and no duplicate, unknown or zero counters. It has no production exclusions.
 Actual browser/device execution remains separate from native coverage.
+
+## Unreachable role verification checks
+
+`role::verify` keeps three defensive checks that no input can make fire; each is a
+reviewed single-arm exclusion in `.github/coverage-exclusions.json`, and every other
+line and branch stays required.
+
+- `payload.role != context.purpose.role()`: the preceding canonical-bytes comparison
+  rebuilds the signed payload from the payload's own purpose, and the purpose is then
+  required to equal the context's, so the role cannot differ.
+- `context.now < payload.issued_at` and `context.now >= payload.valid_until`:
+  `csgn::KeyRing::verify` already rejected a time outside the signed window, and the
+  issued/valid checks before these equate the signed window with the payload's.
