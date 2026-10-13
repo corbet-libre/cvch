@@ -47,7 +47,7 @@ fn notice(member: &str) -> Notice {
 }
 
 fn sealed(t: &Token, member: &str) -> String {
-    Request::new(t, COMMUNITY, &notice(member)).unwrap().notice
+    Request::new(t, &notice(member)).unwrap().notice
 }
 
 fn issue(t: &Token, opts: Options) -> Link {
@@ -79,7 +79,7 @@ test!(token_text_is_strict_and_roundtrips {
     }
     // A zero public key parses but cannot seal.
     let zero = Token::parse(&format!("{PREFIX}{}{}", &digits[..64], "00".repeat(32))).unwrap();
-    assert!(Request::new(&zero, COMMUNITY, &notice("a")).is_err());
+    assert!(Request::new(&zero, &notice("a")).is_err());
     assert!(Token::issue([0; 32], [1; 32]).is_err());
     assert!(Token::issue([1; 32], [0; 32]).is_err());
 });
@@ -91,7 +91,7 @@ test!(issuer_secret_roundtrips_through_custody {
     assert!(IssuerSecret::from_bytes(&[1; 5]).is_err());
     assert_eq!(format!("{secret:?}"), "IssuerSecret(..)");
     let sealed = hex::decode(sealed(&t, "alice")).unwrap();
-    assert!(Notice::open(&sealed, &again, COMMUNITY, &t.id()).is_ok());
+    assert!(Notice::open(&sealed, &again, &t.id()).is_ok());
 });
 
 test!(derived_values_are_independent {
@@ -101,13 +101,11 @@ test!(derived_values_are_independent {
     let m = a.manage();
     assert_ne!(&*p.secret_hex(), &*m.secret_hex());
     assert_ne!(a.id().as_str(), &*p.secret_hex());
-    let bond = a.bond("c", "m", &NONCE);
+    let bond = a.bond("m", &NONCE);
     assert_ne!(bond.as_bytes(), &[0; 32]);
-    assert_ne!(bond.as_bytes(), a.bond("c", "n", &NONCE).as_bytes());
-    assert_ne!(bond.as_bytes(), a.bond("d", "m", &NONCE).as_bytes());
-    assert_ne!(bond.as_bytes(), a.bond("c", "m", &[6; NONCE_BYTES]).as_bytes());
-    assert_ne!(bond.as_bytes(), b.bond("c", "m", &NONCE).as_bytes());
-    assert_ne!(a.bond("ab", "c", &NONCE).as_bytes(), a.bond("a", "bc", &NONCE).as_bytes());
+    assert_ne!(bond.as_bytes(), a.bond("n", &NONCE).as_bytes());
+    assert_ne!(bond.as_bytes(), a.bond("m", &[6; NONCE_BYTES]).as_bytes());
+    assert_ne!(bond.as_bytes(), b.bond("m", &NONCE).as_bytes());
     assert_eq!(Bond::from_bytes(*bond.as_bytes()).as_bytes(), bond.as_bytes());
     assert_eq!(format!("{bond:?}"), "Bond(..)");
 });
@@ -115,14 +113,14 @@ test!(derived_values_are_independent {
 test!(server_side_data_cannot_derive_the_bond {
     // Everything the host ever holds or sees about a link.
     let (t, _) = link_keys(9);
-    let request = Request::new(&t, COMMUNITY, &notice("alice")).unwrap();
+    let request = Request::new(&t, &notice("alice")).unwrap();
     let registration = t.registration();
     let manage = t.manage();
     let mut link = issue(&t, options(1, Some(false)));
     let (p, sealed_notice) = request.parts().unwrap();
     link.apply(&p, "alice", &sealed_notice, NOW).unwrap();
     let stored = serde_json::to_string(&link).unwrap();
-    let bond = hex::encode(t.bond(COMMUNITY, "alice", &NONCE).as_bytes());
+    let bond = hex::encode(t.bond("alice", &NONCE).as_bytes());
     let known: Vec<String> = vec![
         stored.clone(),
         request.id.clone(),
@@ -151,28 +149,27 @@ test!(server_side_data_cannot_derive_the_bond {
     ] {
         let mut fake = [0u8; SECRET_BYTES];
         fake.copy_from_slice(&key);
-        let guess = Token::issue(fake, [1; 32]).unwrap().0.bond(COMMUNITY, "alice", &NONCE);
-        assert_ne!(guess.as_bytes(), t.bond(COMMUNITY, "alice", &NONCE).as_bytes());
+        let guess = Token::issue(fake, [1; 32]).unwrap().0.bond("alice", &NONCE);
+        assert_ne!(guess.as_bytes(), t.bond("alice", &NONCE).as_bytes());
     }
 });
 
-test!(notice_is_sealed_to_the_issuer_and_bound_to_link_and_community {
+test!(notice_is_sealed_to_the_issuer_and_bound_to_the_link {
     let (t, secret) = link_keys(4);
     let sealed_bytes = hex::decode(sealed(&t, "alice")).unwrap();
-    assert_eq!(Notice::open(&sealed_bytes, &secret, COMMUNITY, &t.id()).unwrap(), notice("alice"));
+    assert_eq!(Notice::open(&sealed_bytes, &secret, &t.id()).unwrap(), notice("alice"));
     let other = link_keys(5);
-    assert!(Notice::open(&sealed_bytes, &other.1, COMMUNITY, &t.id()).is_err());
-    assert!(Notice::open(&sealed_bytes, &secret, "elsewhere", &t.id()).is_err());
-    assert!(Notice::open(&sealed_bytes, &secret, COMMUNITY, &other.0.id()).is_err());
-    assert!(Notice::open(&sealed_bytes[..10], &secret, COMMUNITY, &t.id()).is_err());
-    assert!(Notice::open(&[], &secret, COMMUNITY, &t.id()).is_err());
+    assert!(Notice::open(&sealed_bytes, &other.1, &t.id()).is_err());
+    assert!(Notice::open(&sealed_bytes, &secret, &other.0.id()).is_err());
+    assert!(Notice::open(&sealed_bytes[..10], &secret, &t.id()).is_err());
+    assert!(Notice::open(&[], &secret, &t.id()).is_err());
     let mut broken = sealed_bytes.clone();
     broken[0] ^= 1;
-    assert!(Notice::open(&broken, &secret, COMMUNITY, &t.id()).is_err());
+    assert!(Notice::open(&broken, &secret, &t.id()).is_err());
     let mut tampered = sealed_bytes;
     let last = tampered.len() - 1;
     tampered[last] ^= 1;
-    assert!(Notice::open(&tampered, &secret, COMMUNITY, &t.id()).is_err());
+    assert!(Notice::open(&tampered, &secret, &t.id()).is_err());
 });
 
 test!(notice_encoding_is_strict {
@@ -231,12 +228,12 @@ test!(wire_forms_are_strict {
 
 test!(request_wire_roundtrips_and_is_strict {
     let t = token(13);
-    let request = Request::new(&t, COMMUNITY, &notice("alice")).unwrap();
+    let request = Request::new(&t, &notice("alice")).unwrap();
     let (presentation, sealed_notice) = request.parts().unwrap();
     assert_eq!(presentation.id(), &t.id());
     assert_eq!(sealed_notice, request.notice);
     assert_eq!(format!("{request:?}"), "Request(..)");
-    assert!(Request::new(&t, COMMUNITY, &Notice { member: String::new(), ..notice("a") }).is_err());
+    assert!(Request::new(&t, &Notice { member: String::new(), ..notice("a") }).is_err());
     for bad in [String::new(), "zz".into(), "abc".into(), "A0".repeat(2), "ab".repeat(MAXIMUM_NOTICE + 1)] {
         let mut broken = request.clone();
         broken.notice = bad;
@@ -391,7 +388,7 @@ test!(full_flow_without_signoff_keeps_pair_on_devices {
     let opts = options(2, Some(false));
     block(Sponsor { allowance: &allowance }.may_create("sponsor", &opts)).unwrap();
     block(v.create(&t.registration(), COMMUNITY, "sponsor", opts, NOW)).unwrap();
-    let request = Request::new(&t, COMMUNITY, &notice("alice")).unwrap();
+    let request = Request::new(&t, &notice("alice")).unwrap();
     let (p, sealed_notice) = request.parts().unwrap();
     assert_eq!(block(v.redeem(&p, COMMUNITY, "alice", &sealed_notice, NOW)).unwrap(), Outcome::Admitted);
     assert!(block(v.redeem(&p, "other", "bob", &sealed_notice, NOW)).is_err());
@@ -399,15 +396,15 @@ test!(full_flow_without_signoff_keeps_pair_on_devices {
     // The issuer's device reads the relayed notice, spends and bonds.
     let view = block(v.view(&t.manage())).unwrap();
     let sponsor = Sponsor { allowance: &allowance };
-    let (opened, bond) = block(sponsor.admitted(&t, &secret, COMMUNITY, "sponsor", &view.admitted[0].notice)).unwrap();
+    let (opened, bond) = block(sponsor.admitted(&t, &secret, "sponsor", &view.admitted[0].notice)).unwrap();
     assert_eq!(opened, notice("alice"));
     assert_eq!(allowance.remaining_for_test("sponsor"), 1);
-    let theirs = block(vouchee_bond(&allowance, &t, COMMUNITY, "alice", &NONCE));
+    let theirs = block(vouchee_bond(&allowance, &t, "alice", &NONCE));
     assert_eq!(theirs.as_bytes(), bond.as_bytes());
     assert_eq!(allowance.bonds().len(), 2);
     assert_eq!(allowance.bonds()[0].0, BondSide::Sponsor);
     assert_eq!(allowance.bonds()[1].0, BondSide::Vouchee);
-    assert!(block(sponsor.admitted(&t, &secret, COMMUNITY, "sponsor", "zz")).is_err());
+    assert!(block(sponsor.admitted(&t, &secret, "sponsor", "zz")).is_err());
     assert!(!block(sponsor.should_revoke("sponsor")));
 });
 

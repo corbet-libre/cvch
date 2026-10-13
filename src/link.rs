@@ -225,24 +225,23 @@ impl Token {
         }
     }
 
-    /// Bond secret both devices derive at admission. The newcomer's `nonce`
+    /// Bond secret both devices derive at admission (the link is unique to one
+    /// community). The newcomer's `nonce`
     /// reaches the issuer inside the sealed notice; the host cannot compute the
     /// result without the link secret.
     #[must_use]
-    pub fn bond(&self, community: &str, member: &str, nonce: &[u8; NONCE_BYTES]) -> Bond {
+    pub fn bond(&self, member: &str, nonce: &[u8; NONCE_BYTES]) -> Bond {
         let mut mac = <Hmac<Sha256> as hmac::digest::KeyInit>::new_from_slice(&*self.secret)
             .expect("HMAC accepts any key length");
         mac.update(b"cvch.bond.v3\n");
-        for part in [community.as_bytes(), member.as_bytes()] {
-            mac.update(&(part.len() as u64).to_be_bytes());
-            mac.update(part);
-        }
+        mac.update(&(member.len() as u64).to_be_bytes());
+        mac.update(member.as_bytes());
         mac.update(nonce);
         Bond(Zeroizing::new(mac.finalize().into_bytes().into()))
     }
 
     /// Seal `notice` to the issuer's device. The host relays the result opaque.
-    pub fn seal(&self, community: &str, notice: &Notice) -> Result<Vec<u8>, Error> {
+    pub fn seal(&self, notice: &Notice) -> Result<Vec<u8>, Error> {
         let public = <X25519HkdfSha256 as KemTrait>::PublicKey::from_bytes(&self.public)
             .ok()
             .ok_or(Error::Rejected)?;
@@ -250,7 +249,7 @@ impl Token {
         let (encapped, ciphertext) = hpke::single_shot_seal::<Seal0, Kdf, Kem>(
             &OpModeS::Base,
             &public,
-            &notice_info(community),
+            NOTICE_INFO,
             &notice.to_bytes()?,
             id.as_str().as_bytes(),
         )
@@ -265,11 +264,7 @@ type Seal0 = ChaCha20Poly1305;
 type Kdf = HkdfSha256;
 type Kem = X25519HkdfSha256;
 
-fn notice_info(community: &str) -> Vec<u8> {
-    let mut info = b"cvch.notice.v3\n".to_vec();
-    info.extend_from_slice(community.as_bytes());
-    info
-}
+const NOTICE_INFO: &[u8] = b"cvch.notice.v3";
 
 /// What a newcomer tells the issuer's device, sealed to its key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,12 +315,7 @@ impl Notice {
 
     /// Open a notice the host relayed, on the issuer's device. Refuses a notice
     /// sealed for another link or community.
-    pub fn open(
-        sealed: &[u8],
-        secret: &IssuerSecret,
-        community: &str,
-        link: &LinkId,
-    ) -> Result<Self, Error> {
+    pub fn open(sealed: &[u8], secret: &IssuerSecret, link: &LinkId) -> Result<Self, Error> {
         let private =
             <Kem as KemTrait>::PrivateKey::from_bytes(&secret.0).map_err(|_| Error::Rejected)?;
         let split = <Kem as KemTrait>::EncappedKey::size();
@@ -339,7 +329,7 @@ impl Notice {
             &OpModeR::Base,
             &private,
             &encapped,
-            &notice_info(community),
+            NOTICE_INFO,
             &sealed[split..],
             link.as_str().as_bytes(),
         )
@@ -516,12 +506,12 @@ impl std::fmt::Debug for Request {
 
 impl Request {
     /// Build the request for `token`, sealing `notice` to the issuer's device.
-    pub fn new(token: &Token, community: &str, notice: &Notice) -> Result<Self, Error> {
+    pub fn new(token: &Token, notice: &Notice) -> Result<Self, Error> {
         let presentation = token.presentation();
         Ok(Self {
             id: presentation.id.0.clone(),
             secret: presentation.secret_hex().to_string(),
-            notice: hex(&token.seal(community, notice)?),
+            notice: hex(&token.seal(notice)?),
         })
     }
     /// Strictly parse the request into its checked parts.
@@ -1034,16 +1024,15 @@ impl<A: Allowance> Sponsor<'_, A> {
         &self,
         token: &Token,
         secret: &IssuerSecret,
-        community: &str,
         sponsor: &str,
         sealed_hex: &str,
     ) -> Result<(Notice, Bond), Error> {
         let sealed = hex::decode(sealed_hex).map_err(|_| Error::Rejected)?;
-        let notice = Notice::open(&sealed, secret, community, &token.id())?;
+        let notice = Notice::open(&sealed, secret, &token.id())?;
         self.allowance
             .spend_on_admission(sponsor, &notice.member)
             .await;
-        let bond = token.bond(community, &notice.member, &notice.nonce);
+        let bond = token.bond(&notice.member, &notice.nonce);
         self.allowance
             .bond_established(BondSide::Sponsor, &bond)
             .await;
@@ -1055,11 +1044,10 @@ impl<A: Allowance> Sponsor<'_, A> {
 pub async fn vouchee_bond<A: Allowance>(
     allowance: &A,
     token: &Token,
-    community: &str,
     member: &str,
     nonce: &[u8; NONCE_BYTES],
 ) -> Bond {
-    let bond = token.bond(community, member, nonce);
+    let bond = token.bond(member, nonce);
     allowance.bond_established(BondSide::Vouchee, &bond).await;
     bond
 }
