@@ -35,7 +35,9 @@ use std::future::Future;
 use zeroize::Zeroizing;
 
 /// Versioned prefix of the text form.
-pub const PREFIX: &str = "cvch2.";
+pub const PREFIX: &str = "cvch3.";
+/// Bytes of the issuer's opaque community member id inside the link text.
+pub const SPONSOR_BYTES: usize = 32;
 /// Link secret length in bytes (256 bits).
 pub const SECRET_BYTES: usize = 32;
 /// Bytes of the issuer device's HPKE public key carried in the link.
@@ -96,6 +98,7 @@ fn field(value: &str) -> Result<(), Error> {
 pub struct Token {
     secret: Zeroizing<[u8; SECRET_BYTES]>,
     public: [u8; PUBLIC_BYTES],
+    sponsor: [u8; SPONSOR_BYTES],
 }
 
 impl std::fmt::Debug for Token {
@@ -135,9 +138,10 @@ pub fn entropy<const N: usize>() -> Result<[u8; N], Error> {
 }
 
 impl Token {
-    /// Create a fresh link on the issuer's device from operating-system entropy.
-    pub fn generate() -> Result<(Self, IssuerSecret), Error> {
-        Self::issue(entropy()?, entropy()?)
+    /// Create a fresh link on the issuer's device from operating-system entropy;
+    /// `sponsor` is the issuer's opaque community member id.
+    pub fn generate(sponsor: [u8; SPONSOR_BYTES]) -> Result<(Self, IssuerSecret), Error> {
+        Self::issue(entropy()?, entropy()?, sponsor)
     }
 
     /// Create a fresh link for the issuer's device from 32 bytes of secret
@@ -146,8 +150,11 @@ impl Token {
     pub fn issue(
         secret: [u8; SECRET_BYTES],
         key_entropy: [u8; 32],
+        sponsor: [u8; SPONSOR_BYTES],
     ) -> Result<(Self, IssuerSecret), Error> {
-        if secret.iter().all(|byte| *byte == 0) || key_entropy.iter().all(|byte| *byte == 0) {
+        if secret.iter().all(|byte| *byte == 0) || key_entropy.iter().all(|byte| *byte == 0)
+            || sponsor.iter().all(|byte| *byte == 0)
+        {
             return reject();
         }
         let (private, public) = X25519HkdfSha256::derive_keypair(&key_entropy);
@@ -155,6 +162,7 @@ impl Token {
         let token = Self {
             secret: Zeroizing::new(secret),
             public,
+            sponsor,
         };
         Ok((
             token,
@@ -166,28 +174,40 @@ impl Token {
     /// public key as lowercase hex.
     pub fn parse(text: &str) -> Result<Self, Error> {
         let digits = text.strip_prefix(PREFIX).ok_or(Error::Rejected)?;
-        if digits.len() != (SECRET_BYTES + PUBLIC_BYTES) * 2 || !digits.is_char_boundary(64) {
+        if digits.len() != (SECRET_BYTES + PUBLIC_BYTES + SPONSOR_BYTES) * 2 || !digits.is_char_boundary(64) {
             return reject();
         }
-        let (secret, public) = digits.split_at(SECRET_BYTES * 2);
+        let (secret, rest) = digits.split_at(SECRET_BYTES * 2);
+        let (public, sponsor) = rest.split_at(PUBLIC_BYTES * 2);
         let secret: [u8; SECRET_BYTES] = unhex(secret)?;
         let public: [u8; PUBLIC_BYTES] = unhex(public)?;
-        if secret.iter().all(|byte| *byte == 0) {
+        let sponsor: [u8; SPONSOR_BYTES] = unhex(sponsor)?;
+        if secret.iter().all(|byte| *byte == 0) || sponsor.iter().all(|byte| *byte == 0) {
             return reject();
         }
         Ok(Self {
             secret: Zeroizing::new(secret),
             public,
+            sponsor,
         })
+    }
+
+    /// The issuer's opaque community member id, carried in the link text so the
+    /// newcomer's account can bind its sponsor at admission. The host never sees
+    /// the text, so it never learns it.
+    #[must_use]
+    pub fn sponsor(&self) -> [u8; SPONSOR_BYTES] {
+        self.sponsor
     }
 
     /// The text form that goes after `#` in the invitation URL.
     #[must_use]
     pub fn fragment(&self) -> Zeroizing<String> {
         Zeroizing::new(format!(
-            "{PREFIX}{}{}",
+            "{PREFIX}{}{}{}",
             hex(&*self.secret),
-            hex(&self.public)
+            hex(&self.public),
+            hex(&self.sponsor)
         ))
     }
 

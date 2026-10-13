@@ -23,7 +23,7 @@ and does not introduce a new issuer, signing primitive or persistent voucher sto
 The host record holds the lookup id, hashes of the redemption and management
 secrets, community, options, revocation flag and the waiting and admitted people
 with their opaque sealed notices. It stores no issuer, link secret, public key
-or bond. The link text (`cvch2.` + secret + the issuer device's HPKE public key)
+or bond. The link text (`cvch3.` + secret + the issuer device's HPKE public key + the issuer's opaque community member id)
 stays in the URL fragment. Creation is authorised through `Allowance::can_issue`
 for the authenticated member, who is not stored (ALPHA-BLOCKER: the accounting
 lane replaces this with a zero-knowledge proof that some member has allowance).

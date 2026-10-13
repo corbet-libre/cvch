@@ -27,7 +27,7 @@ macro_rules! test {
 }
 
 fn link_keys(seed: u8) -> (Token, IssuerSecret) {
-    Token::issue([seed; SECRET_BYTES], [seed.wrapping_add(100); 32]).unwrap()
+    Token::issue([seed; SECRET_BYTES], [seed.wrapping_add(100); 32], [seed ^ 0x55; SPONSOR_BYTES]).unwrap()
 }
 
 fn token(seed: u8) -> Token {
@@ -58,7 +58,7 @@ test!(token_text_is_strict_and_roundtrips {
     let t = token(0xab);
     let text = t.fragment();
     assert!(text.starts_with(PREFIX));
-    assert_eq!(text.len(), PREFIX.len() + 128);
+    assert_eq!(text.len(), PREFIX.len() + 192);
     let back = Token::parse(&text).unwrap();
     assert_eq!(back.id(), t.id());
     assert_eq!(back.fragment(), t.fragment());
@@ -67,21 +67,33 @@ test!(token_text_is_strict_and_roundtrips {
     for bad in [
         String::new(),
         digits.to_owned(),
-        format!("cvch1.{digits}"),
+        format!("cvch2.{digits}"),
         format!("{PREFIX}{}", &digits[1..]),
         format!("{PREFIX}{digits}0"),
         format!("{PREFIX}{}", digits.to_uppercase()),
         format!("{PREFIX}{}{}", "0".repeat(64), &digits[64..]),
-        format!("{PREFIX}{}g", &digits[1..127]),
-        format!("{PREFIX}{}é", &digits[..126]),
+        format!("{PREFIX}{}g", &digits[1..191]),
+        format!("{PREFIX}{}é", &digits[..190]),
     ] {
         assert_eq!(Token::parse(&bad).unwrap_err(), Error::Rejected, "{bad}");
     }
     // A zero public key parses but cannot seal.
-    let zero = Token::parse(&format!("{PREFIX}{}{}", &digits[..64], "00".repeat(32))).unwrap();
+    let zero = Token::parse(&format!(
+        "{PREFIX}{}{}{}",
+        &digits[..64],
+        "00".repeat(32),
+        &digits[128..]
+    ))
+    .unwrap();
     assert!(Request::new(&zero, &notice("a")).is_err());
-    assert!(Token::issue([0; 32], [1; 32]).is_err());
-    assert!(Token::issue([1; 32], [0; 32]).is_err());
+    assert!(Token::issue([0; 32], [1; 32], [2; 32]).is_err());
+    assert!(Token::issue([1; 32], [0; 32], [2; 32]).is_err());
+    assert!(Token::issue([1; 32], [1; 32], [0; 32]).is_err());
+    // The text carries the issuer's member id; a zero id is refused on parse.
+    assert_eq!(back.sponsor(), t.sponsor());
+    assert_eq!(back.sponsor(), [0xab ^ 0x55; SPONSOR_BYTES]);
+    let no_sponsor = format!("{PREFIX}{}{}", &digits[..128], "00".repeat(32));
+    assert_eq!(Token::parse(&no_sponsor).unwrap_err(), Error::Rejected);
 });
 
 test!(issuer_secret_roundtrips_through_custody {
@@ -149,7 +161,7 @@ test!(server_side_data_cannot_derive_the_bond {
     ] {
         let mut fake = [0u8; SECRET_BYTES];
         fake.copy_from_slice(&key);
-        let guess = Token::issue(fake, [1; 32]).unwrap().0.bond("alice", &NONCE);
+        let guess = Token::issue(fake, [1; 32], [2; 32]).unwrap().0.bond("alice", &NONCE);
         assert_ne!(guess.as_bytes(), t.bond("alice", &NONCE).as_bytes());
     }
 });
@@ -472,8 +484,8 @@ test!(device_entropy_and_generated_links_are_fresh {
     let a: [u8; 16] = entropy().unwrap();
     let b: [u8; 16] = entropy().unwrap();
     assert_ne!(a, b);
-    let (one, _) = Token::generate().unwrap();
-    let (two, _) = Token::generate().unwrap();
+    let (one, _) = Token::generate([9; SPONSOR_BYTES]).unwrap();
+    let (two, _) = Token::generate([9; SPONSOR_BYTES]).unwrap();
     assert_ne!(one.id(), two.id());
     assert!(Token::parse(&one.fragment()).is_ok());
 });
