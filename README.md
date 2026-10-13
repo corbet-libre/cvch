@@ -1,35 +1,50 @@
 # cvch
 
-**One-use member-bound voucher redemption for cvld admission.**
+**One general voucher: an unguessable link.**
 
 `cvld` community gatekeeping owns admission and sponsorship policy. `cvch`
-checks one signed voucher and calls a host-owned atomic spend port. Its
-attestation contains the recipient binding and expiry, without the voucher ID
-or sponsor key.
+owns the voucher itself: a link whose 256-bit secret travels in the URL
+fragment (`cvch2.` plus 64 lowercase hex digits; a QR code is only a
+rendering). The issuer sets the number of uses, the duration and sign-off.
+Issuing spends nothing; each actual admission takes one use; an applicant
+declined at sign-off takes nothing; a revoked link stops while completed
+admissions stay. Every refusal is the uniform `Error::Rejected`.
 
 ## Scope
 
-Home: `cvld` → `cmty` → `cgts`. One voucher mechanism handles member, admin,
-organisation and event issuers; quotas and expiry requirements are `crbk`
-settings. Provider ordering and fallback belong to `cfbk`. This leaf does not
-manage Forum rooms, create an issuer directory or persist a sponsor graph.
+Home: `cvld` -> `cmty` -> `cgts`. The leaf provides the pure `Link` state
+machine, the `Vouching` flows, the `LinkStore` port (host-owned atomic,
+durable storage) and the `Allowance` port to the accounting lane
+(`can_issue`, `spend_on_admission`, `bond_established`). `MemoryLinks` and
+`MemoryAllowance` are real in-memory implementations for tests and
+single-process hosts; they establish no crash or multi-process safety.
 
-A successful `redeem` depends on the caller's authentic recipient/community,
-approved sponsor key and a durable atomic `SpendStore`. The included test store
-is an actual in-memory set: it validates the call order and one-use behavior
-within a process, without establishing crash recovery or multi-process safety.
-A production adapter must provide those properties through the storage owner
-and `crlt`. Attestation privacy is narrower than end-to-end sponsor anonymity;
-the verifier receives a sponsor key and this is not a blind-signature protocol.
+## Secrets
+
+From the link secret the library derives three independent values: the lookup
+`LinkId`, the redemption secret (the host keeps only its hash, so a leaked
+store cannot redeem), and the `Bond` secret both devices derive at admission
+from the issuer's link and the newcomer's fresh nonce. The host never sees the
+link secret, so it cannot compute the bond or learn which two members share it.
+
+## Sign-off
+
+Single-use links default to no sign-off, multi-use links to sign-off. For
+ordinary members this is fixed; the host passes `may_set_signoff` only for
+admins and roots. A waiting applicant holds a slot but takes no use until the
+issuer confirms.
 
 ## Dependency choices
 
-Ed25519-Dalek verifies actual sponsor signatures, RustCrypto `sha2` supplies
-SHA-256 receipt/binding derivation, and Serde JSON preserves the existing
-versioned wire arrays. These established implementations cover the required
-operations without local cryptographic primitives or another signature suite.
-The fixture tests execute natively and on actual Node Wasm. See
-[the contract](docs/CONTRACT.md) for expiry and persistence requirements.
+RustCrypto `sha2` and `hmac` supply the derivations, `hex` the strict text
+form and `zeroize` wipes secrets. No local cryptographic primitives. See
+[the contract](docs/CONTRACT.md).
+
+## Continuous verification
+
+Dependency updates follow main and are tested against one CI-resolved lockfile.
+Line and branch coverage target 100%; failures remain blocking. See
+[the coverage contract](docs/COVERAGE.md) for measurement and exclusions.
 
 ## License
 
@@ -40,16 +55,3 @@ with the incorporated [GPL version 3](LICENSES/GPL-3.0-only.txt).
 Combined works may link statically or dynamically without relinking duties;
 library modifications stay LGPL.
 See [licensing notes](LICENSE.md).
-
-The v2 sponsor signature includes `member_binding(receipt_id(id), member_id)`.
-The verifier receives the authenticated community-local recipient separately;
-intercepting a voucher or replacing its binding does not authorize redemption.
-The host atomically spends the receipt only after this check. Redemption expiry
-is a deadline for using the invitation, not the member's gate validity; the
-community's rulebook supplies that separate lifetime.
-
-## Continuous verification
-
-Dependency updates follow main and are tested against one CI-resolved lockfile.
-Line and branch coverage target 100%; failures remain blocking. See
-[the coverage contract](docs/COVERAGE.md) for measurement and exclusions.

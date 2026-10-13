@@ -1,29 +1,32 @@
 # Voucher contract
 
-The v2 issuance signature binds the voucher ID, redemption deadline, community
-and intended recipient's `member_binding`. The host supplies the authenticated
-member independently of the voucher. Verification rejects a different member,
-community, changed binding, invalid signature or expired voucher before calling
-the host's atomic first-claim store. A failed attempt burns nothing; replay fails.
-The voucher binding and receipt use existing RustCrypto SHA-256, and signatures
-use ed25519-dalek. No cryptographic primitive is implemented here.
+A voucher is a link. The host stores a `Link` record per issued link: the
+lookup id, a hash of the redemption secret, community, issuer, options
+(uses 1..=1000, lifetime up to 366 days, sign-off), revocation flag, the
+waiting applicants and the completed admissions. It never stores the link
+secret and cannot derive the bond.
 
-The redemption deadline is protocol time, measured in seconds so a sponsor can
-withdraw an unused invitation at its specified expiry. It is never stored as a
-member activity time or used as the membership gate's validity. The host chooses
-a day-granularity gate lifetime from current community policy. Only an opaque
-spent marker and current gate metadata may survive redemption; no sponsor key,
-voucher ID or signature is retained in member state.
+## Rules
+
+* Issuing spends nothing and is refused when the issuer's `can_issue` is false.
+* Presenting a link checks the id and redemption secret, community, expiry,
+  revocation, remaining free uses and that the applicant is not the issuer.
+  Without sign-off the applicant is admitted and one use is taken; with
+  sign-off a slot is held and nothing is taken until the issuer confirms.
+* A decline releases the slot and takes nothing. Revoking releases every
+  waiting applicant and stops the link; completed admissions stay and the
+  admitted person may present again (outcome `Known`) without a further use.
+* The use is taken from the allowance at admission through
+  `spend_on_admission`; if that fails the admission is undone.
+* Sign-off is fixed by use count (`default_signoff`) unless the host passes
+  `may_set_signoff` (admins and roots).
+* The sponsor's community handle is stored on an admission only when the host
+  supplies it, that is, when the visibility setting is on at that moment.
+* Every failure is `Error::Rejected`, with no detail about which check failed.
 
 ## Ownership and proof limits
 
-Home: `cvld` → `cmty` → `cgts`. All issuer categories use this one mechanism;
-`crbk` supplies quotas/expiry and `cfbk` owns any provider ordering/fallback.
-Forum does not own membership sponsorship policy.
-
-The library authenticates against a sponsor public key supplied by the host;
-it implements no blind issuance or issuer directory. Omission from the
-attestation is not a proof of anonymity against a verifier that already knows
-the key-to-sponsor mapping. The durable, cross-process `SpendStore` adapter is
-a composition obligation through the storage owner and `crlt`. In-memory
-fixture success must not be reported as restart or concurrent-server safety.
+Home: `cvld` -> `cmty` -> `cgts`. The durable, atomic `LinkStore` and the
+accounting `Allowance` are composition obligations of the host; the in-memory
+fixtures do not establish restart or multi-process safety. Allowance limits,
+success proofs, obligations and rewards belong to the accounting lane.

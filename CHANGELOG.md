@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New `link` module: the one general voucher (uses, duration, sign-off, revocation, bond secret) with `LinkStore` and `Allowance` ports. The signed v2 `Voucher`, `verify`, `redeem`, `SpendStore` and attestation bytes are removed without a shim.
+
 - Repository transferred to github.com/corbet-foss/cvch (old cmtymeet URLs redirect); package metadata points there.
 
 ## 0.2.1
