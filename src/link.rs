@@ -106,6 +106,15 @@ impl Token {
         LinkId(hex(&derive(&self.0, "id")))
     }
 
+    /// What the issuer's device registers with the host.
+    #[must_use]
+    pub fn registration(&self) -> Registration {
+        Registration {
+            id: self.id(),
+            verifier: self.presentation().verifier(),
+        }
+    }
+
     /// What the newcomer presents to the host.
     #[must_use]
     pub fn presentation(&self) -> Presentation {
@@ -216,6 +225,34 @@ impl Presentation {
     }
     fn verifier(&self) -> String {
         verifier_of(&self.secret)
+    }
+}
+
+/// What the issuer's device registers with the host: the lookup id and the
+/// hash of the redemption secret. The host never learns the secrets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registration {
+    id: LinkId,
+    verifier: String,
+}
+
+impl Registration {
+    /// Lookup id.
+    #[must_use]
+    pub fn id(&self) -> &LinkId {
+        &self.id
+    }
+    /// Hex hash of the redemption secret.
+    #[must_use]
+    pub fn verifier(&self) -> &str {
+        &self.verifier
+    }
+    /// Strict parse of the wire fields (both 64 lowercase hex digits).
+    pub fn from_wire(id: &str, verifier: &str) -> Result<Self, Error> {
+        Ok(Self {
+            id: LinkId::parse(id)?,
+            verifier: hex(&unhex::<32>(verifier)?),
+        })
     }
 }
 
@@ -348,6 +385,7 @@ pub struct Link {
     verifier: String,
     community: String,
     issuer: String,
+    handle: Option<String>,
     options: Options,
     issued_at: u64,
     revoked: bool,
@@ -358,20 +396,25 @@ pub struct Link {
 impl Link {
     /// Issue a link. Takes nothing from any allowance.
     pub fn issue(
-        token: &Token,
+        registration: &Registration,
         community: &str,
         issuer: &str,
+        handle: Option<&str>,
         options: Options,
         now: u64,
     ) -> Result<Self, Error> {
         field(community)?;
         field(issuer)?;
+        if let Some(handle) = handle {
+            field(handle)?;
+        }
         now.checked_add(options.valid_for).ok_or(Error::Rejected)?;
         Ok(Self {
-            id: token.id(),
-            verifier: token.presentation().verifier(),
+            id: registration.id.clone(),
+            verifier: registration.verifier.clone(),
             community: community.to_owned(),
             issuer: issuer.to_owned(),
+            handle: handle.map(str::to_owned),
             options,
             issued_at: now,
             revoked: false,
@@ -394,6 +437,11 @@ impl Link {
     #[must_use]
     pub fn issuer(&self) -> &str {
         &self.issuer
+    }
+    /// The issuer's community handle, kept for the visibility rule.
+    #[must_use]
+    pub fn handle(&self) -> Option<&str> {
+        self.handle.as_deref()
     }
     /// Options set at issuance.
     #[must_use]
@@ -445,14 +493,14 @@ impl Link {
     /// Present the link as `member`. Without sign-off the person is admitted at
     /// once and the use is taken; with sign-off a slot is held and the use is
     /// taken only at [`Link::decide`]. Presenting again while waiting changes
-    /// nothing. `sponsor` is the issuer's community handle, supplied only when
-    /// the visibility setting is on right now.
+    /// nothing. The issuer's handle is recorded with the admission only when
+    /// `sponsor_visible` (the visibility setting is on right now).
     pub fn apply(
         &mut self,
         presentation: &Presentation,
         member: &str,
         nonce: &[u8; NONCE_BYTES],
-        sponsor: Option<&str>,
+        sponsor_visible: bool,
         now: u64,
     ) -> Result<Outcome, Error> {
         field(member)?;
@@ -472,7 +520,7 @@ impl Link {
         let entry = Entry {
             member: member.to_owned(),
             nonce: hex(nonce),
-            sponsor: sponsor.map(str::to_owned),
+            sponsor: self.handle.clone().filter(|_| sponsor_visible),
         };
         if self.options.signoff {
             self.waiting.push(entry);
@@ -515,6 +563,13 @@ impl Link {
         self.waiting.retain(|entry| entry.member != member);
     }
 
+    /// Forget every recorded sponsor handle (the visibility setting went off).
+    pub fn clear_sponsors(&mut self) {
+        for entry in self.waiting.iter_mut().chain(self.admitted.iter_mut()) {
+            entry.sponsor = None;
+        }
+    }
+
     /// The issuer revokes the link. Returns the released waiting applicants;
     /// completed admissions stay. Revoking twice is harmless.
     pub fn revoke(&mut self, by: &str) -> Result<Vec<Entry>, Error> {
@@ -539,6 +594,8 @@ pub trait LinkStore: Send + Sync {
     ) -> impl Future<Output = Result<R, Error>> + Send;
     /// Every link a member issued, newest first.
     fn issued_by(&self, issuer: &str) -> impl Future<Output = Result<Vec<Link>, Error>> + Send;
+    /// Forget every recorded sponsor handle in every link.
+    fn clear_sponsors(&self) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 /// Device side of a bond, for the accounting lane.
@@ -575,6 +632,10 @@ impl MemoryLinks {
 }
 
 impl LinkStore for MemoryLinks {
+    async fn clear_sponsors(&self) -> Result<(), Error> {
+        self.lock().values_mut().for_each(Link::clear_sponsors);
+        Ok(())
+    }
     async fn insert(&self, link: Link) -> Result<(), Error> {
         let mut map = self.lock();
         if map.contains_key(link.id()) {
@@ -677,31 +738,32 @@ impl<S: LinkStore, A: Allowance> Vouching<'_, S, A> {
     /// Spends nothing.
     pub async fn create(
         &self,
-        token: &Token,
+        registration: &Registration,
         community: &str,
         issuer: &str,
+        handle: Option<&str>,
         options: Options,
         now: u64,
     ) -> Result<LinkId, Error> {
         if !self.allowance.can_issue(issuer).await {
             return reject();
         }
-        let link = Link::issue(token, community, issuer, options, now)?;
+        let link = Link::issue(registration, community, issuer, handle, options, now)?;
         let id = link.id().clone();
         self.store.insert(link).await?;
         Ok(id)
     }
 
-    /// A newcomer presents the link. `sponsor_label` is called with the issuer
-    /// only after the presentation is known good and returns the handle to
-    /// record, or `None` when visibility is off.
+    /// A newcomer presents the link. `sponsor_visible` is called with the issuer
+    /// only after the presentation is known good and says whether the issuer's
+    /// handle may be recorded (the visibility setting is on).
     pub async fn redeem(
         &self,
         presentation: &Presentation,
         community: &str,
         member: &str,
         nonce: &[u8; NONCE_BYTES],
-        sponsor_label: impl FnOnce(&str) -> Option<String> + Send,
+        sponsor_visible: impl FnOnce(&str) -> bool + Send,
         now: u64,
     ) -> Result<Outcome, Error> {
         let issuer = self
@@ -714,11 +776,11 @@ impl<S: LinkStore, A: Allowance> Vouching<'_, S, A> {
                 Ok(link.issuer().to_owned())
             })
             .await?;
-        let label = sponsor_label(&issuer);
+        let visible = sponsor_visible(&issuer);
         let outcome = self
             .store
             .update(presentation.id(), |link| {
-                link.apply(presentation, member, nonce, label.as_deref(), now)
+                link.apply(presentation, member, nonce, visible, now)
             })
             .await?;
         match outcome {

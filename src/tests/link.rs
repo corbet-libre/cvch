@@ -108,16 +108,26 @@ test!(options_enforce_bounds_and_fixed_signoff {
 });
 
 fn issue(t: &Token, opts: Options) -> Link {
-    Link::issue(t, "c", "sponsor", opts, NOW).unwrap()
+    Link::issue(
+        &t.registration(),
+        "c",
+        "sponsor",
+        Some("@sponsor"),
+        opts,
+        NOW,
+    )
+    .unwrap()
 }
 
 test!(issue_validates_fields {
     let t = token(4);
     let o = options(1, None);
-    assert!(Link::issue(&t, "", "s", o, NOW).is_err());
-    assert!(Link::issue(&t, "c", "", o, NOW).is_err());
-    assert!(Link::issue(&t, &"x".repeat(129), "s", o, NOW).is_err());
-    assert!(Link::issue(&t, "c", "s", o, u64::MAX).is_err());
+    let r = t.registration();
+    assert!(Link::issue(&r, "", "s", None, o, NOW).is_err());
+    assert!(Link::issue(&r, "c", "", None, o, NOW).is_err());
+    assert!(Link::issue(&r, &"x".repeat(129), "s", None, o, NOW).is_err());
+    assert!(Link::issue(&r, "c", "s", Some(""), o, NOW).is_err());
+    assert!(Link::issue(&r, "c", "s", None, o, u64::MAX).is_err());
     let link = issue(&t, o);
     assert_eq!(link.community(), "c");
     assert_eq!(link.issuer(), "sponsor");
@@ -133,15 +143,15 @@ test!(single_use_without_signoff_admits_once {
     let t = token(5);
     let mut link = issue(&t, options(1, None));
     let p = t.presentation();
-    assert_eq!(link.apply(&p, "alice", &NONCE, Some("@sponsor"), NOW).unwrap(), Outcome::Admitted);
+    assert_eq!(link.apply(&p, "alice", &NONCE, true, NOW).unwrap(), Outcome::Admitted);
     assert_eq!(link.admitted().len(), 1);
     assert_eq!(link.admitted()[0].sponsor.as_deref(), Some("@sponsor"));
     assert_eq!(link.free(), 0);
-    assert!(link.apply(&p, "bob", &NONCE, None, NOW).is_err());
-    assert_eq!(link.apply(&p, "alice", &NONCE, None, NOW).unwrap(), Outcome::Known);
+    assert!(link.apply(&p, "bob", &NONCE, false, NOW).is_err());
+    assert_eq!(link.apply(&p, "alice", &NONCE, false, NOW).unwrap(), Outcome::Known);
     assert_eq!(link.admitted().len(), 1);
     link.revoke("sponsor").unwrap();
-    assert_eq!(link.apply(&p, "alice", &NONCE, None, NOW + 9_999).unwrap(), Outcome::Known);
+    assert_eq!(link.apply(&p, "alice", &NONCE, false, NOW + 9_999).unwrap(), Outcome::Known);
 });
 
 test!(request_wire_roundtrips_and_is_strict {
@@ -165,17 +175,17 @@ test!(apply_rejects_wrong_secret_expiry_issuer_and_revocation {
     let t = token(6);
     let mut link = issue(&t, options(2, Some(false)));
     let other = token(8).presentation();
-    assert!(link.apply(&other, "a", &NONCE, None, NOW).is_err());
+    assert!(link.apply(&other, "a", &NONCE, false, NOW).is_err());
     let forged = Presentation::from_wire(t.id().as_str(), &other.secret_hex()).unwrap();
-    assert!(link.apply(&forged, "a", &NONCE, None, NOW).is_err());
+    assert!(link.apply(&forged, "a", &NONCE, false, NOW).is_err());
     let p = t.presentation();
-    assert!(link.apply(&p, "a", &NONCE, None, NOW + 500).is_err());
-    assert!(link.apply(&p, "sponsor", &NONCE, None, NOW).is_err());
-    assert!(link.apply(&p, "", &NONCE, None, NOW).is_err());
-    assert!(link.apply(&p, "a", &NONCE, None, NOW + 499).is_ok());
+    assert!(link.apply(&p, "a", &NONCE, false, NOW + 500).is_err());
+    assert!(link.apply(&p, "sponsor", &NONCE, false, NOW).is_err());
+    assert!(link.apply(&p, "", &NONCE, false, NOW).is_err());
+    assert!(link.apply(&p, "a", &NONCE, false, NOW + 499).is_ok());
     assert_eq!(link.revoke("sponsor").unwrap().len(), 0);
     assert!(link.revoked());
-    assert!(link.apply(&p, "b", &NONCE, None, NOW).is_err());
+    assert!(link.apply(&p, "b", &NONCE, false, NOW).is_err());
     assert_eq!(link.admitted().len(), 1, "completed admissions stay");
 });
 
@@ -184,13 +194,13 @@ test!(signoff_holds_a_slot_and_decline_spends_nothing {
     let p = t.presentation();
     let mut link = issue(&t, options(2, None));
     assert!(link.options().signoff());
-    assert_eq!(link.apply(&p, "a", &NONCE, None, NOW).unwrap(), Outcome::Waiting);
-    assert_eq!(link.apply(&p, "a", &NONCE, None, NOW).unwrap(), Outcome::Waiting);
+    assert_eq!(link.apply(&p, "a", &NONCE, false, NOW).unwrap(), Outcome::Waiting);
+    assert_eq!(link.apply(&p, "a", &NONCE, false, NOW).unwrap(), Outcome::Waiting);
     assert_eq!(link.waiting().len(), 1);
     assert_eq!(link.free(), 1);
-    assert_eq!(link.apply(&p, "b", &NONCE, None, NOW).unwrap(), Outcome::Waiting);
+    assert_eq!(link.apply(&p, "b", &NONCE, false, NOW).unwrap(), Outcome::Waiting);
     assert_eq!(link.free(), 0);
-    assert!(link.apply(&p, "c", &NONCE, None, NOW).is_err());
+    assert!(link.apply(&p, "c", &NONCE, false, NOW).is_err());
     assert!(link.decide("mallory", "a", true).is_err());
     assert!(link.decide("sponsor", "zed", true).is_err());
     assert_eq!(link.decide("sponsor", "a", false).unwrap(), None);
@@ -198,16 +208,16 @@ test!(signoff_holds_a_slot_and_decline_spends_nothing {
     let entry = link.decide("sponsor", "b", true).unwrap().unwrap();
     assert_eq!(entry.member, "b");
     assert_eq!(link.admitted().len(), 1);
-    assert_eq!(link.apply(&p, "b", &NONCE, None, NOW).unwrap(), Outcome::Known);
+    assert_eq!(link.apply(&p, "b", &NONCE, false, NOW).unwrap(), Outcome::Known);
     assert!(link.decide("sponsor", "b", true).is_err());
-    assert_eq!(link.apply(&p, "a", &NONCE, None, NOW).unwrap(), Outcome::Waiting);
+    assert_eq!(link.apply(&p, "a", &NONCE, false, NOW).unwrap(), Outcome::Waiting);
 });
 
 test!(revoke_releases_waiting_and_checks_issuer {
     let t = token(10);
     let p = t.presentation();
     let mut link = issue(&t, options(3, None));
-    link.apply(&p, "a", &NONCE, None, NOW).unwrap();
+    link.apply(&p, "a", &NONCE, false, NOW).unwrap();
     assert!(link.revoke("mallory").is_err());
     let released = link.revoke("sponsor").unwrap();
     assert_eq!(released.len(), 1);
@@ -219,11 +229,11 @@ test!(rollback_removes_an_admission_or_a_waiter {
     let t = token(11);
     let p = t.presentation();
     let mut link = issue(&t, options(1, None));
-    link.apply(&p, "a", &NONCE, None, NOW).unwrap();
+    link.apply(&p, "a", &NONCE, false, NOW).unwrap();
     link.rollback("a");
     assert_eq!(link.free(), 1);
     let mut multi = issue(&t, options(2, None));
-    multi.apply(&p, "a", &NONCE, None, NOW).unwrap();
+    multi.apply(&p, "a", &NONCE, false, NOW).unwrap();
     multi.rollback("a");
     assert_eq!(multi.free(), 2);
 });
@@ -247,12 +257,12 @@ test!(create_requires_right_to_issue_and_spends_nothing {
     let (store, allowance) = world(1);
     let v = Vouching { store: &store, allowance: &allowance };
     let t = token(20);
-    let id = block(v.create(&t, "c", "sponsor", options(2, None), NOW)).unwrap();
+    let id = block(v.create(&t.registration(), "c", "sponsor", Some("@h"), options(2, None), NOW)).unwrap();
     assert_eq!(id, t.id());
     assert_eq!(allowance.left("sponsor"), 1);
-    assert!(block(v.create(&t, "c", "sponsor", options(2, None), NOW)).is_err());
-    assert!(block(v.create(&token(21), "c", "nobody", options(1, None), NOW)).is_err());
-    assert!(block(v.create(&token(22), "", "sponsor", options(1, None), NOW)).is_err());
+    assert!(block(v.create(&t.registration(), "c", "sponsor", Some("@h"), options(2, None), NOW)).is_err());
+    assert!(block(v.create(&token(21).registration(), "c", "nobody", None, options(1, None), NOW)).is_err());
+    assert!(block(v.create(&token(22).registration(), "", "sponsor", None, options(1, None), NOW)).is_err());
     assert_eq!(block(store.issued_by("sponsor")).unwrap().len(), 1);
 });
 
@@ -260,33 +270,33 @@ test!(redeem_without_signoff_spends_one_voucher {
     let (store, allowance) = world(1);
     let v = Vouching { store: &store, allowance: &allowance };
     let t = token(23);
-    block(v.create(&t, "c", "sponsor", options(2, Some(false)), NOW)).unwrap();
+    block(v.create(&t.registration(), "c", "sponsor", Some("@h"), options(2, Some(false)), NOW)).unwrap();
     let p = t.presentation();
     let seen = std::sync::Mutex::new(Vec::new());
     let label = |issuer: &str| {
         seen.lock().unwrap().push(issuer.to_owned());
-        Some(format!("@{issuer}"))
+        true
     };
     assert_eq!(block(v.redeem(&p, "c", "a", &NONCE, label, NOW)).unwrap(), Outcome::Admitted);
     assert_eq!(*seen.lock().unwrap(), vec!["sponsor".to_owned()]);
     assert_eq!(allowance.left("sponsor"), 0);
     let link = &block(store.issued_by("sponsor")).unwrap()[0];
-    assert_eq!(link.admitted()[0].sponsor.as_deref(), Some("@sponsor"));
+    assert_eq!(link.admitted()[0].sponsor.as_deref(), Some("@h"));
     // the link stops when the issuer's allowance is used up
-    assert!(block(v.redeem(&p, "c", "b", &NONCE, |_| None, NOW)).is_err());
+    assert!(block(v.redeem(&p, "c", "b", &NONCE, |_| false, NOW)).is_err());
     // the admitted person re-presenting learns the result without a second spend
-    assert_eq!(block(v.redeem(&p, "c", "a", &NONCE, |_| None, NOW)).unwrap(), Outcome::Known);
+    assert_eq!(block(v.redeem(&p, "c", "a", &NONCE, |_| false, NOW)).unwrap(), Outcome::Known);
 });
 
 test!(waiting_applicant_is_released_when_issuer_loses_the_right {
     let (store, allowance) = world(1);
     let v = Vouching { store: &store, allowance: &allowance };
     let t = token(29);
-    block(v.create(&t, "c", "sponsor", options(2, None), NOW)).unwrap();
+    block(v.create(&t.registration(), "c", "sponsor", Some("@h"), options(2, None), NOW)).unwrap();
     let p = t.presentation();
-    block(v.redeem(&p, "c", "a", &NONCE, |_| None, NOW)).unwrap();
+    block(v.redeem(&p, "c", "a", &NONCE, |_| false, NOW)).unwrap();
     allowance.grant("sponsor", 0);
-    assert!(block(v.redeem(&p, "c", "b", &NONCE, |_| None, NOW)).is_err());
+    assert!(block(v.redeem(&p, "c", "b", &NONCE, |_| false, NOW)).is_err());
     assert_eq!(block(store.issued_by("sponsor")).unwrap()[0].waiting().len(), 1);
 });
 
@@ -294,12 +304,12 @@ test!(redeem_rejects_wrong_community_unknown_link_and_bad_secret {
     let (store, allowance) = world(2);
     let v = Vouching { store: &store, allowance: &allowance };
     let t = token(24);
-    block(v.create(&t, "c", "sponsor", options(1, None), NOW)).unwrap();
+    block(v.create(&t.registration(), "c", "sponsor", Some("@h"), options(1, None), NOW)).unwrap();
     let p = t.presentation();
-    assert!(block(v.redeem(&p, "other", "a", &NONCE, |_| None, NOW)).is_err());
-    assert!(block(v.redeem(&token(25).presentation(), "c", "a", &NONCE, |_| None, NOW)).is_err());
+    assert!(block(v.redeem(&p, "other", "a", &NONCE, |_| false, NOW)).is_err());
+    assert!(block(v.redeem(&token(25).presentation(), "c", "a", &NONCE, |_| false, NOW)).is_err());
     let forged = Presentation::from_wire(t.id().as_str(), &token(25).presentation().secret_hex()).unwrap();
-    assert!(block(v.redeem(&forged, "c", "a", &NONCE, |_| None, NOW)).is_err());
+    assert!(block(v.redeem(&forged, "c", "a", &NONCE, |_| false, NOW)).is_err());
     assert_eq!(allowance.left("sponsor"), 2);
 });
 
@@ -307,10 +317,10 @@ test!(signoff_flow_confirm_decline_and_revoke {
     let (store, allowance) = world(3);
     let v = Vouching { store: &store, allowance: &allowance };
     let t = token(26);
-    let id = block(v.create(&t, "c", "sponsor", options(3, None), NOW)).unwrap();
+    let id = block(v.create(&t.registration(), "c", "sponsor", Some("@h"), options(3, None), NOW)).unwrap();
     let p = t.presentation();
     for who in ["a", "b", "c1"] {
-        assert_eq!(block(v.redeem(&p, "c", who, &NONCE, |_| None, NOW)).unwrap(), Outcome::Waiting);
+        assert_eq!(block(v.redeem(&p, "c", who, &NONCE, |_| false, NOW)).unwrap(), Outcome::Waiting);
     }
     assert_eq!(allowance.left("sponsor"), 3, "waiting spends nothing");
     assert!(!block(v.decide(&id, "sponsor", "a", false)).unwrap());
@@ -321,7 +331,7 @@ test!(signoff_flow_confirm_decline_and_revoke {
     let released = block(v.revoke(&id, "sponsor")).unwrap();
     assert_eq!(released, vec!["c1".to_owned()]);
     assert!(block(v.revoke(&id, "mallory")).is_err());
-    assert!(block(v.redeem(&p, "c", "z", &NONCE, |_| None, NOW)).is_err());
+    assert!(block(v.redeem(&p, "c", "z", &NONCE, |_| false, NOW)).is_err());
     assert_eq!(block(store.issued_by("sponsor")).unwrap()[0].admitted().len(), 1);
 });
 
@@ -329,9 +339,9 @@ test!(confirm_refused_when_issuer_lost_the_right_or_spend_fails {
     let (store, allowance) = world(1);
     let v = Vouching { store: &store, allowance: &allowance };
     let t = token(27);
-    let id = block(v.create(&t, "c", "sponsor", options(2, None), NOW)).unwrap();
+    let id = block(v.create(&t.registration(), "c", "sponsor", Some("@h"), options(2, None), NOW)).unwrap();
     let p = t.presentation();
-    block(v.redeem(&p, "c", "a", &NONCE, |_| None, NOW)).unwrap();
+    block(v.redeem(&p, "c", "a", &NONCE, |_| false, NOW)).unwrap();
     allowance.grant("sponsor", 0);
     assert!(block(v.decide(&id, "sponsor", "a", true)).is_err());
     // spend fails after the right check (concurrent use): the admission is undone
@@ -347,8 +357,8 @@ test!(confirm_refused_when_issuer_lost_the_right_or_spend_fails {
     let link = &block(store.issued_by("sponsor")).unwrap()[0];
     assert!(link.admitted().is_empty() && link.waiting().is_empty());
     let single = token(28);
-    block(v.create(&single, "c", "sponsor", options(1, Some(false)), NOW)).unwrap();
-    assert!(block(v.redeem(&single.presentation(), "c", "q", &NONCE, |_| None, NOW)).is_err());
+    block(v.create(&single.registration(), "c", "sponsor", Some("@h"), options(1, Some(false)), NOW)).unwrap();
+    assert!(block(v.redeem(&single.presentation(), "c", "q", &NONCE, |_| false, NOW)).is_err());
     let kept = block(store.update(&single.id(), |l| Ok(l.free()))).unwrap();
     assert_eq!(kept, 1);
     block(racy.bond_established(BondSide::Sponsor, &Bond::from_bytes([1; 32])));
@@ -369,7 +379,7 @@ test!(memory_store_edges {
     }));
     assert!(failed.is_err());
     assert!(!block(store.issued_by("sponsor")).unwrap()[0].revoked());
-    let later = Link::issue(&token(32), "c", "sponsor", options(1, None), NOW + 10).unwrap();
+    let later = Link::issue(&token(32).registration(), "c", "sponsor", None, options(1, None), NOW + 10).unwrap();
     block(store.insert(later)).unwrap();
     let all = block(store.issued_by("sponsor")).unwrap();
     assert!(all[0].issued_at() > all[1].issued_at());
@@ -386,4 +396,38 @@ test!(memory_allowance_reports_bonds_and_exhaustion {
     assert!(block(allowance.spend_on_admission("nobody", "y")).is_err());
     block(allowance.bond_established(BondSide::Vouchee, &Bond::from_bytes([2; 32])));
     assert_eq!(allowance.bonds(), vec![(BondSide::Vouchee, [2; 32])]);
+});
+
+test!(sponsor_handle_is_recorded_only_while_visible_and_can_be_cleared {
+    let (store, allowance) = world(5);
+    let v = Vouching { store: &store, allowance: &allowance };
+    let t = token(40);
+    block(v.create(&t.registration(), "c", "sponsor", Some("@h"), options(3, Some(false)), NOW)).unwrap();
+    let p = t.presentation();
+    block(v.redeem(&p, "c", "hidden", &NONCE, |_| false, NOW)).unwrap();
+    block(v.redeem(&p, "c", "shown", &NONCE, |_| true, NOW)).unwrap();
+    let link = &block(store.issued_by("sponsor")).unwrap()[0];
+    assert_eq!(link.handle(), Some("@h"));
+    assert_eq!(link.admitted()[0].sponsor, None);
+    assert_eq!(link.admitted()[1].sponsor.as_deref(), Some("@h"));
+    block(store.clear_sponsors()).unwrap();
+    let link = &block(store.issued_by("sponsor")).unwrap()[0];
+    assert!(link.admitted().iter().all(|entry| entry.sponsor.is_none()));
+    assert_eq!(link.handle(), Some("@h"));
+    let mut waiting = issue(&token(41), options(2, None));
+    waiting.apply(&token(41).presentation(), "w", &NONCE, true, NOW).unwrap();
+    assert!(waiting.waiting()[0].sponsor.is_some());
+    waiting.clear_sponsors();
+    assert!(waiting.waiting()[0].sponsor.is_none());
+});
+
+test!(registration_wire_is_strict {
+    let t = token(42);
+    let r = t.registration();
+    assert_eq!(r.id(), &t.id());
+    let wire = Registration::from_wire(r.id().as_str(), r.verifier()).unwrap();
+    assert_eq!(wire, r);
+    assert!(Registration::from_wire("zz", r.verifier()).is_err());
+    assert!(Registration::from_wire(r.id().as_str(), "zz").is_err());
+    assert!(Registration::from_wire(r.id().as_str(), &r.verifier().to_uppercase()).is_ok() == r.verifier().chars().all(|c| c.is_ascii_digit()));
 });
