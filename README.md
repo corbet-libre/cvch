@@ -7,11 +7,11 @@ chooses what a voucher means and what to retain.
 
 | Format | Usage contract |
 |---|---|
-| Existing v2 `Voucher` | Existing member-bound single-use `redeem` remains unchanged. |
-| New v3 `grants::Grant` | Signed scope, time period, optional recipient, issuer use ceiling, arbitrary entitlements and extensions. Caller may tighten the ceiling and request specific fields. |
+| `link` (the voucher) | Unguessable link (256-bit secret and the issuer device's HPKE key in the URL fragment) with uses, duration, sign-off and revocation. The host stores a lookup id and hashes only and never an issuer; the newcomer seals a notice to the issuer's device; the issuer's device records the spend and the bond. `LinkStore` (host, atomic) and `Allowance` (accounting lane) ports. |
+| `role` | Original purpose-bound role invitations; retire when community creation stops using them. |
+| `grants::Grant` | Signed scope, time period, optional recipient, issuer use ceiling, arbitrary entitlements and extensions. Caller may tighten the ceiling and request specific fields. |
 
-A v2 voucher cannot become reusable by passing a different policy: v3 has a
-distinct signed domain and payload. No blind issuance, custody or transferable
+The signed v2 voucher and its text form are gone: `link` replaced them. No blind issuance, custody or transferable
 monetary balance is invented. The configured verifier knows the issuer key;
 minimal outputs omit it, which is not cryptographic issuer unlinkability.
 

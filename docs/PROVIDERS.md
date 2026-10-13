@@ -2,10 +2,9 @@
 
 ## Implemented formats
 
-The existing v2 member-bound single-use format and v3 general signed grants use
+The v3 general signed grants (the v2 signed voucher was replaced by the `link` module) use
 maintained Ed25519 verification. V3 adds arbitrary authenticated entitlements,
-issuer/caller ceilings and a scoped keyed usage identity. These are distinct
-versioned formats; a v2 signature never authorizes v3 reuse. The simple payload
+issuer/caller ceilings and a scoped keyed usage identity.  The simple payload
 retains existing issuer interoperability without embedding a policy interpreter.
 No custom signature primitive or blind-issuance construction is implemented.
 
