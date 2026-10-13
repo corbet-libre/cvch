@@ -1,21 +1,12 @@
-//! Vouchers: one general link primitive, plus original role invitations.
+//! Vouchers: one link primitive.
 //!
 //! [`link`] is the voucher: an unguessable link with uses, duration, sign-off
 //! and revocation, over host-owned atomic storage and an accounting port.
-//! [`role`] keeps the original purpose-bound role invitations for community
-//! creation until that flow retires them; [`grants`] are general signed grants
-//! with host ceilings.
 
 #![forbid(unsafe_code)]
 
-/// General reusable vouchers with caller-selected entitlements and usage ceilings.
-pub mod grants;
-
 /// The one voucher: unguessable link, uses, duration, sign-off, revocation.
 pub mod link;
-
-/// Original purpose-bound role invitations authenticated by the Policy signer.
-pub mod role;
 
 use sha2::{Digest, Sha256};
 
