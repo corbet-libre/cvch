@@ -558,3 +558,22 @@ test!(replies_are_left_for_admitted_people_and_read_with_the_redemption_secret {
     link.post_reply(&t.manage(), "m", "cd").unwrap();
     assert_eq!(link.reply_for(&presentation, "m").unwrap(), Some("cd".into()));
 });
+
+test!(the_host_relays_a_sealed_endorsement_it_cannot_read {
+    let (store, allowance) = world(1);
+    let v = Vouching { store: &store, allowance: &allowance };
+    let t = token(30);
+    block(v.create(&t.registration(), COMMUNITY, "sponsor", options(1, Some(false)), NOW)).unwrap();
+    let notice = Notice { member: "m".into(), nonce: NONCE, handle: None };
+    let request = Request::new(&t, &notice).unwrap();
+    let (presentation, sealed) = request.parts().unwrap();
+    block(v.redeem(&presentation, COMMUNITY, "m", &sealed, NOW)).unwrap();
+    let bond = t.bond("m", &NONCE);
+    let reply = bond.seal_reply(&t.id(), b"endorsement").unwrap();
+    let hex_reply: String = reply.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(block(v.reply(&presentation, "m")).unwrap(), None);
+    block(v.post_reply(&t.manage(), "m", &hex_reply)).unwrap();
+    let relayed = block(v.reply(&presentation, "m")).unwrap().unwrap();
+    assert_eq!(relayed, hex_reply);
+    assert!(block(v.post_reply(&token(31).manage(), "m", &hex_reply)).is_err());
+});

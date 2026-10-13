@@ -1155,6 +1155,31 @@ impl<S: LinkStore, A: Allowance> Vouching<'_, S, A> {
             .await
     }
 
+    /// The issuer's device leaves a sealed reply for an admitted person.
+    pub async fn post_reply(
+        &self,
+        manage: &Manage,
+        member: &str,
+        reply: &str,
+    ) -> Result<(), Error> {
+        self.store
+            .update(manage.id(), |link| link.post_reply(manage, member, reply))
+            .await
+    }
+
+    /// A newcomer reads the reply left for `member` with the redemption secret.
+    pub async fn reply(
+        &self,
+        presentation: &Presentation,
+        member: &str,
+    ) -> Result<Option<String>, Error> {
+        self.store
+            .update(presentation.id(), |link| {
+                link.reply_for(presentation, member)
+            })
+            .await
+    }
+
     /// The issuer's device revokes a link; returns the released applicants.
     pub async fn revoke(&self, manage: &Manage) -> Result<Vec<String>, Error> {
         let released = self
