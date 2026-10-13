@@ -240,6 +240,7 @@ dependencies = [
  "cfbk",
  "csgn",
  "ed25519-dalek",
+ "getrandom",
  "hex",
  "hmac",
  "hpke",

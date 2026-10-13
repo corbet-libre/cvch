@@ -127,7 +127,19 @@ impl IssuerSecret {
     }
 }
 
+/// Fresh operating-system entropy for the device flows.
+pub fn entropy<const N: usize>() -> Result<[u8; N], Error> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).ok().ok_or(Error::Rejected)?;
+    Ok(bytes)
+}
+
 impl Token {
+    /// Create a fresh link on the issuer's device from operating-system entropy.
+    pub fn generate() -> Result<(Self, IssuerSecret), Error> {
+        Self::issue(entropy()?, entropy()?)
+    }
+
     /// Create a fresh link for the issuer's device from 32 bytes of secret
     /// entropy and 32 bytes of key entropy. An all-zero value (a failed random
     /// source) is refused. Returns the link and the matching private key.

@@ -470,3 +470,13 @@ test!(memory_store_edges {
     assert!(failed.is_err());
     assert!(!block(store.update(&t.id(), |l| Ok(l.revoked()))).unwrap());
 });
+
+test!(device_entropy_and_generated_links_are_fresh {
+    let a: [u8; 16] = entropy().unwrap();
+    let b: [u8; 16] = entropy().unwrap();
+    assert_ne!(a, b);
+    let (one, _) = Token::generate().unwrap();
+    let (two, _) = Token::generate().unwrap();
+    assert_ne!(one.id(), two.id());
+    assert!(Token::parse(&one.fragment()).is_ok());
+});

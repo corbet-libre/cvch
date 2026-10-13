@@ -20,6 +20,7 @@ missing_docs = "warn"
 csgn = { git = "https://git.corbet.ch/corbet-foss/csgn", branch = "main", default-features = false }
 cfbk = { git = "https://git.corbet.ch/corbet-foss/cfbk", branch = "main" }
 hmac = "0.13"
+getrandom = "0.4"
 hpke = { version = "0.14", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha", "hkdfsha2"] }
 hex = "0.4"
 zeroize = { version = "1", features = ["alloc"] }
