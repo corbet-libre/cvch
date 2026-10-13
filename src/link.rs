@@ -516,7 +516,7 @@ impl Link {
 
 /// Host-owned atomic storage for links. The host must make `update` atomic
 /// (compare-and-swap or a transaction) and durable across restarts.
-pub trait LinkStore: Sync {
+pub trait LinkStore: Send + Sync {
     /// Store a new link; fails when the id exists.
     fn insert(&self, link: Link) -> impl Future<Output = Result<(), Error>> + Send;
     /// Atomically read, change and write one link. An unknown id is `Rejected`.
@@ -539,7 +539,7 @@ pub enum BondSide {
 }
 
 /// Narrow port to the accounting lane (allowance, obligations, rewards).
-pub trait Allowance: Sync {
+pub trait Allowance: Send + Sync {
     /// Whether the member may issue or keep honouring links right now.
     fn can_issue(&self, member: &str) -> impl Future<Output = bool> + Send;
     /// Take one voucher from the sponsor for an actual admission.
