@@ -74,6 +74,10 @@ test!(derived_values_are_independent {
 
 test!(link_id_and_presentation_wire_are_strict {
     let t = token(3);
+    let id = t.id();
+    assert_eq!(id.claim("a").len(), 64);
+    assert_ne!(id.claim("a"), id.claim("b"));
+    assert_ne!(id.claim("a"), token(4).id().claim("a"));
     let p = t.presentation();
     let wire = Presentation::from_wire(p.id().as_str(), &p.secret_hex()).unwrap();
     assert_eq!(wire.id(), p.id());

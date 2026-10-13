@@ -170,6 +170,18 @@ impl LinkId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// Once-only marker for `member`'s admission through this link. The host
+    /// claims it atomically together with the admission proof, so a person is
+    /// proven once even though the presentation can be repeated after sign-off.
+    #[must_use]
+    pub fn claim(&self, member: &str) -> String {
+        let mut h = Sha256::new();
+        h.update(b"cvch.claim.v2\n");
+        h.update(self.0.as_bytes());
+        h.update([0]);
+        h.update(member.as_bytes());
+        hex(&h.finalize())
+    }
 }
 
 /// What a newcomer sends: the lookup id and the redemption secret.
