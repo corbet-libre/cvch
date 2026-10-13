@@ -372,6 +372,136 @@ impl Bond {
     }
 }
 
+/// Largest sealed reply the host relays, in bytes.
+pub const MAXIMUM_REPLY: usize = 1024;
+
+const REPLY_INFO: &[u8] = b"cvch.reply.v3";
+
+impl Bond {
+    /// The reply key pair both devices of one vouching derive from the bond. The
+    /// host never holds the bond, so it can relay a reply but not read it.
+    fn reply_keys(&self) -> (<Kem as KemTrait>::PrivateKey, <Kem as KemTrait>::PublicKey) {
+        let mut mac = <Hmac<Sha256> as hmac::digest::KeyInit>::new_from_slice(&*self.0)
+            .expect("HMAC accepts any key length");
+        mac.update(b"cvch.reply.key.v3\n");
+        let seed: [u8; 32] = mac.finalize().into_bytes().into();
+        X25519HkdfSha256::derive_keypair(&seed)
+    }
+
+    /// Seal a reply (for example an [`Endorsement`]) for the other device of
+    /// this vouching. `link` binds it to one link.
+    pub fn seal_reply(&self, link: &LinkId, plain: &[u8]) -> Result<Vec<u8>, Error> {
+        if plain.is_empty() || plain.len() > MAXIMUM_REPLY - 64 {
+            return reject();
+        }
+        let (_, public) = self.reply_keys();
+        let (encapped, ciphertext) = hpke::single_shot_seal::<Seal0, Kdf, Kem>(
+            &OpModeS::Base,
+            &public,
+            REPLY_INFO,
+            plain,
+            link.as_str().as_bytes(),
+        )
+        .map_err(|_| Error::Rejected)?;
+        let mut sealed = encapped.to_bytes().to_vec();
+        sealed.extend_from_slice(&ciphertext);
+        Ok(sealed)
+    }
+
+    /// Open a reply relayed by the host. Refuses anything not sealed with this
+    /// bond for this link.
+    pub fn open_reply(&self, link: &LinkId, sealed: &[u8]) -> Result<Vec<u8>, Error> {
+        let (private, _) = self.reply_keys();
+        let split = <Kem as KemTrait>::EncappedKey::size();
+        if sealed.len() <= split || sealed.len() > MAXIMUM_REPLY {
+            return reject();
+        }
+        let encapped = <Kem as KemTrait>::EncappedKey::from_bytes(&sealed[..split])
+            .ok()
+            .ok_or(Error::Rejected)?;
+        hpke::single_shot_open::<Seal0, Kdf, Kem>(
+            &OpModeR::Base,
+            &private,
+            &encapped,
+            REPLY_INFO,
+            &sealed[split..],
+            link.as_str().as_bytes(),
+        )
+        .map_err(|_| Error::Rejected)
+    }
+}
+
+/// "Vouched for by <handle>", signed by the sponsor's device in visible mode.
+/// The newcomer keeps it for the profile; whoever shows it must first check
+/// that `device` belongs to the sponsor's verified lineage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endorsement {
+    /// The sponsor's community handle.
+    pub handle: String,
+    /// The sponsor's device key that signed.
+    pub device: [u8; 32],
+    /// Ed25519 signature over [`endorsement_bytes`].
+    pub signature: [u8; 64],
+}
+
+impl Endorsement {
+    /// Sign-ready statement for `vouchee` in `community` is [`endorsement_bytes`];
+    /// this wraps the device's answer.
+    pub fn new(handle: &str, device: [u8; 32], signature: [u8; 64]) -> Result<Self, Error> {
+        field(handle)?;
+        Ok(Self {
+            handle: handle.to_owned(),
+            device,
+            signature,
+        })
+    }
+
+    /// Wire form: handle length, handle, device key, signature.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        field(&self.handle)?;
+        let mut out = vec![u8::try_from(self.handle.len()).map_err(|_| Error::Rejected)?];
+        out.extend_from_slice(self.handle.as_bytes());
+        out.extend_from_slice(&self.device);
+        out.extend_from_slice(&self.signature);
+        Ok(out)
+    }
+
+    /// Strict parse of the wire form.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        let length = usize::from(*bytes.first().ok_or(Error::Rejected)?);
+        if bytes.len() != 1 + length + 32 + 64 {
+            return reject();
+        }
+        let handle = std::str::from_utf8(&bytes[1..1 + length]).map_err(|_| Error::Rejected)?;
+        field(handle)?;
+        let device: [u8; 32] = bytes[1 + length..33 + length]
+            .try_into()
+            .map_err(|_| Error::Rejected)?;
+        let signature: [u8; 64] = bytes[33 + length..]
+            .try_into()
+            .map_err(|_| Error::Rejected)?;
+        Ok(Self {
+            handle: handle.to_owned(),
+            device,
+            signature,
+        })
+    }
+
+    /// Check the signature for exactly this community and vouchee. This proves
+    /// the key signed the statement, not that the key is the sponsor's: the
+    /// caller must also check `device` against the sponsor's verified lineage.
+    pub fn verify(&self, community: &str, vouchee: &str) -> Result<(), Error> {
+        let key =
+            ed25519_dalek::VerifyingKey::from_bytes(&self.device).map_err(|_| Error::Rejected)?;
+        let signature = ed25519_dalek::Signature::from_bytes(&self.signature);
+        key.verify_strict(
+            &endorsement_bytes(community, vouchee, &self.handle),
+            &signature,
+        )
+        .map_err(|_| Error::Rejected)
+    }
+}
+
 /// Opaque lookup key of a link (64 lowercase hexadecimal digits).
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
@@ -635,6 +765,9 @@ pub struct Link {
     revoked: bool,
     waiting: Vec<Entry>,
     admitted: Vec<Entry>,
+    /// Sealed replies of the issuer's device to admitted people, relayed opaque.
+    #[serde(default)]
+    replies: Vec<Entry>,
 }
 
 impl Link {
@@ -657,6 +790,7 @@ impl Link {
             revoked: false,
             waiting: Vec::new(),
             admitted: Vec::new(),
+            replies: Vec::new(),
         })
     }
 
@@ -773,6 +907,42 @@ impl Link {
             expires_at: self.expires_at(),
             options: self.options,
         })
+    }
+
+    /// The issuer's device leaves a sealed reply for an admitted person (it
+    /// replaces an earlier one). The host cannot read it.
+    pub fn post_reply(&mut self, manage: &Manage, member: &str, reply: &str) -> Result<(), Error> {
+        self.authorize(manage)?;
+        if !self.admitted.iter().any(|entry| entry.member == member)
+            || reply.is_empty()
+            || reply.len() > MAXIMUM_REPLY * 2
+            || !reply.len().is_multiple_of(2)
+            || !reply
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return reject();
+        }
+        self.replies.retain(|entry| entry.member != member);
+        self.replies.push(Entry {
+            member: member.to_owned(),
+            notice: reply.to_owned(),
+        });
+        Ok(())
+    }
+
+    /// The reply left for `member`, if any. Needs the redemption secret.
+    pub fn reply_for(
+        &self,
+        presentation: &Presentation,
+        member: &str,
+    ) -> Result<Option<String>, Error> {
+        self.verify(presentation)?;
+        Ok(self
+            .replies
+            .iter()
+            .find(|entry| entry.member == member)
+            .map(|entry| entry.notice.clone()))
     }
 
     /// The issuer's device revokes the link. Returns the released waiting

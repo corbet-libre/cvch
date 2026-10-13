@@ -477,3 +477,84 @@ test!(device_entropy_and_generated_links_are_fresh {
     assert_ne!(one.id(), two.id());
     assert!(Token::parse(&one.fragment()).is_ok());
 });
+
+test!(a_reply_is_sealed_with_the_bond_and_bound_to_the_link {
+    let t = token(9);
+    let bond = t.bond("m", &NONCE);
+    let other = t.bond("n", &NONCE);
+    let sealed = bond.seal_reply(&t.id(), b"hello").unwrap();
+    assert_eq!(bond.open_reply(&t.id(), &sealed).unwrap(), b"hello");
+    assert!(other.open_reply(&t.id(), &sealed).is_err());
+    assert!(bond.open_reply(&token(8).id(), &sealed).is_err());
+    assert!(bond.open_reply(&t.id(), &sealed[..10]).is_err());
+    assert!(bond.open_reply(&t.id(), &[7u8; 2000]).is_err());
+    assert!(bond.open_reply(&t.id(), &[7u8; 33]).is_err());
+    assert!(bond.seal_reply(&t.id(), b"").is_err());
+    assert!(bond.seal_reply(&t.id(), &[1u8; MAXIMUM_REPLY]).is_err());
+});
+
+fn signed(community: &str, vouchee: &str, handle: &str) -> Endorsement {
+    use ed25519_dalek::Signer;
+    let key = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
+    let signature = key.sign(&endorsement_bytes(community, vouchee, handle));
+    Endorsement::new(handle, key.verifying_key().to_bytes(), signature.to_bytes()).unwrap()
+}
+
+test!(an_endorsement_round_trips_and_binds_community_and_vouchee {
+    let endorsement = signed("c", "m", "@sponsor");
+    let again = Endorsement::from_bytes(&endorsement.to_bytes().unwrap()).unwrap();
+    assert_eq!(again, endorsement);
+    assert!(again.verify("c", "m").is_ok());
+    assert!(again.verify("d", "m").is_err());
+    assert!(again.verify("c", "n").is_err());
+    let mut forged = again.clone();
+    forged.handle = "@other".into();
+    assert!(forged.verify("c", "m").is_err());
+    let mut bad_key = again.clone();
+    bad_key.device = [2; 32];
+    assert!(bad_key.verify("c", "m").is_err());
+    assert!(Endorsement::new("", [0; 32], [0; 64]).is_err());
+});
+
+test!(an_endorsement_refuses_malformed_wire_forms {
+    let bytes = signed("c", "m", "@s").to_bytes().unwrap();
+    assert!(Endorsement::from_bytes(&[]).is_err());
+    assert!(Endorsement::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+    let mut long = bytes.clone();
+    long.push(0);
+    assert!(Endorsement::from_bytes(&long).is_err());
+    let mut text = bytes.clone();
+    text[1] = 0xff;
+    assert!(Endorsement::from_bytes(&text).is_err());
+    let mut empty = vec![0u8];
+    empty.extend_from_slice(&[0; 96]);
+    assert!(Endorsement::from_bytes(&empty).is_err());
+    let oversized = Endorsement { handle: "x".repeat(300), device: [0; 32], signature: [0; 64] };
+    assert!(oversized.to_bytes().is_err());
+});
+
+test!(replies_are_left_for_admitted_people_and_read_with_the_redemption_secret {
+    let t = token(6);
+    let reg = t.registration();
+    let mut link = Link::issue(&reg, COMMUNITY, options(1, Some(false)), NOW).unwrap();
+    let notice = Notice { member: "m".into(), nonce: NONCE, handle: None };
+    let req = Request::new(&t, &notice).unwrap();
+    let (presentation, sealed) = req.parts().unwrap();
+    link.apply(&presentation, "m", &sealed, NOW).unwrap();
+    let reply = "ab".repeat(40);
+    assert_eq!(link.reply_for(&presentation, "m").unwrap(), None);
+    link.post_reply(&t.manage(), "m", &reply).unwrap();
+    assert_eq!(link.reply_for(&presentation, "m").unwrap(), Some(reply.clone()));
+    assert_eq!(link.reply_for(&presentation, "x").unwrap(), None);
+    // Only the manager, only for the admitted, only well-formed hex.
+    assert!(link.post_reply(&token(7).manage(), "m", &reply).is_err());
+    assert!(link.post_reply(&t.manage(), "x", &reply).is_err());
+    assert!(link.post_reply(&t.manage(), "m", "").is_err());
+    assert!(link.post_reply(&t.manage(), "m", "abc").is_err());
+    assert!(link.post_reply(&t.manage(), "m", "zz").is_err());
+    assert!(link.post_reply(&t.manage(), "m", &"ab".repeat(MAXIMUM_REPLY + 1)).is_err());
+    assert!(link.reply_for(&token(7).presentation(), "m").is_err());
+    // A later reply replaces the earlier one.
+    link.post_reply(&t.manage(), "m", "cd").unwrap();
+    assert_eq!(link.reply_for(&presentation, "m").unwrap(), Some("cd".into()));
+});
