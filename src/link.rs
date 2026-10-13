@@ -1,25 +1,35 @@
 //! The one general voucher: an unguessable link with caller-set options.
 //!
-//! A link carries a 256-bit secret in the URL fragment (`cvch2.` plus 64
-//! lowercase hexadecimal digits). From that secret the library derives three
-//! independent values:
+//! # Privacy shape
 //!
-//! * a lookup [`LinkId`] the host stores and the issuer's device may send,
-//! * a redemption secret the newcomer presents; the host keeps only its hash,
-//!   so a leaked store cannot redeem a link,
-//! * a [`Bond`] secret that never leaves the two devices: the host never sees
-//!   the link secret, so it cannot learn which two members share a bond.
+//! The link text (`cvch2.` plus 64 hex digits of secret plus 64 hex digits of
+//! the issuer device's HPKE public key) travels in the URL fragment and never
+//! reaches a server. From the 256-bit secret the library derives, with distinct
+//! labels, independent values:
 //!
-//! The issuer sets the number of uses, the duration and sign-off. Issuing
-//! spends nothing. Each actual admission takes one use; an applicant declined
-//! at sign-off takes nothing. Revocation stops the link and releases every
-//! waiting applicant; admissions already completed stay. Every refusal is the
-//! uniform [`Error::Rejected`].
+//! * a lookup [`LinkId`],
+//! * a redemption secret the newcomer presents ([`Presentation`]); the host
+//!   keeps only its hash,
+//! * a management secret the issuer's device presents ([`Manage`]) to revoke,
+//!   list or decide; the host keeps only its hash,
+//! * a [`Bond`] secret both devices derive. It is never sent anywhere.
 //!
-//! The state machine ([`Link`]) is pure; the host owns atomic storage through
-//! [`LinkStore`] and the allowance rules through [`Allowance`].
+//! The host stores no issuer. The newcomer's device seals a [`Notice`] (member,
+//! bond nonce, handle) to the issuer device's HPKE key; the host relays the
+//! sealed bytes opaque. The issuer's device opens the notice, establishes the
+//! bond and records the spend through the [`Allowance`] port. Only in visible
+//! mode does the issuer's device sign an [`endorsement_bytes`] statement for
+//! the newcomer's profile; only then can anyone see the pair.
+//!
+//! Issuing spends nothing. Each actual admission takes one use; an applicant
+//! declined at sign-off takes nothing; a revoked link stops while completed
+//! admissions stay. Every refusal is the uniform [`Error::Rejected`].
 use crate::Error;
 use hmac::{Hmac, Mac};
+use hpke::{
+    Deserializable, Kem as KemTrait, OpModeR, OpModeS, Serializable, aead::ChaCha20Poly1305,
+    kdf::HkdfSha256, kem::X25519HkdfSha256,
+};
 use sha2::{Digest, Sha256};
 use std::future::Future;
 use zeroize::Zeroizing;
@@ -28,12 +38,16 @@ use zeroize::Zeroizing;
 pub const PREFIX: &str = "cvch2.";
 /// Link secret length in bytes (256 bits).
 pub const SECRET_BYTES: usize = 32;
+/// Bytes of the issuer device's HPKE public key carried in the link.
+pub const PUBLIC_BYTES: usize = 32;
 /// Most uses a single link may carry.
 pub const MAXIMUM_USES: u32 = 1000;
 /// Longest link lifetime in seconds (366 days).
 pub const MAXIMUM_DURATION: u64 = 366 * 86_400;
 /// Bytes of the fresh value the newcomer's device contributes to the bond.
 pub const NONCE_BYTES: usize = 16;
+/// Longest sealed notice the host relays, in bytes.
+pub const MAXIMUM_NOTICE: usize = 1024;
 const FIELD_LIMIT: usize = 128;
 
 fn reject<T>() -> Result<T, Error> {
@@ -57,9 +71,17 @@ fn unhex<const N: usize>(text: &str) -> Result<[u8; N], Error> {
 fn derive(secret: &[u8; SECRET_BYTES], label: &str) -> [u8; 32] {
     let mut mac = <Hmac<Sha256> as hmac::digest::KeyInit>::new_from_slice(secret)
         .expect("HMAC accepts any key length");
-    mac.update(b"cvch.link.v2\n");
+    mac.update(b"cvch.link.v3\n");
     mac.update(label.as_bytes());
     mac.finalize().into_bytes().into()
+}
+
+fn hash(domain: &str, secret: &[u8; 32]) -> String {
+    let mut h = Sha256::new();
+    h.update(domain.as_bytes());
+    h.update(b"\n");
+    h.update(secret);
+    hex(&h.finalize())
 }
 
 fn field(value: &str) -> Result<(), Error> {
@@ -69,8 +91,12 @@ fn field(value: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// The link secret. Debug output is redacted and memory is wiped on drop.
-pub struct Token(Zeroizing<[u8; SECRET_BYTES]>);
+/// The link secret and the issuer device's public key. Debug output is
+/// redacted and memory is wiped on drop.
+pub struct Token {
+    secret: Zeroizing<[u8; SECRET_BYTES]>,
+    public: [u8; PUBLIC_BYTES],
+}
 
 impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -78,32 +104,85 @@ impl std::fmt::Debug for Token {
     }
 }
 
+/// The issuer device's HPKE private key, kept in its vault. Never leaves it.
+pub struct IssuerSecret(Zeroizing<Vec<u8>>);
+
+impl std::fmt::Debug for IssuerSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IssuerSecret(..)")
+    }
+}
+
+impl IssuerSecret {
+    /// Bytes for vault custody.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+    /// Rebuild from vault custody; the bytes must be a valid key.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        <X25519HkdfSha256 as KemTrait>::PrivateKey::from_bytes(bytes)
+            .map_err(|_| Error::Rejected)?;
+        Ok(Self(Zeroizing::new(bytes.to_vec())))
+    }
+}
+
 impl Token {
-    /// Build a token from 32 bytes of operating-system entropy supplied by the
-    /// caller. An all-zero value (a failed random source) is refused.
-    pub fn from_entropy(bytes: [u8; SECRET_BYTES]) -> Result<Self, Error> {
-        if bytes.iter().all(|byte| *byte == 0) {
+    /// Create a fresh link for the issuer's device from 32 bytes of secret
+    /// entropy and 32 bytes of key entropy. An all-zero value (a failed random
+    /// source) is refused. Returns the link and the matching private key.
+    pub fn issue(
+        secret: [u8; SECRET_BYTES],
+        key_entropy: [u8; 32],
+    ) -> Result<(Self, IssuerSecret), Error> {
+        if secret.iter().all(|byte| *byte == 0) || key_entropy.iter().all(|byte| *byte == 0) {
             return reject();
         }
-        Ok(Self(Zeroizing::new(bytes)))
+        let (private, public) = X25519HkdfSha256::derive_keypair(&key_entropy);
+        let public: [u8; PUBLIC_BYTES] = public.to_bytes().into();
+        let token = Self {
+            secret: Zeroizing::new(secret),
+            public,
+        };
+        Ok((
+            token,
+            IssuerSecret(Zeroizing::new(private.to_bytes().to_vec())),
+        ))
     }
 
-    /// Strict parse of the text form: exact prefix, 64 lowercase hex digits.
+    /// Strict parse of the text form: exact prefix, then the secret and the
+    /// public key as lowercase hex.
     pub fn parse(text: &str) -> Result<Self, Error> {
         let digits = text.strip_prefix(PREFIX).ok_or(Error::Rejected)?;
-        Self::from_entropy(unhex(digits)?)
+        if digits.len() != (SECRET_BYTES + PUBLIC_BYTES) * 2 || !digits.is_char_boundary(64) {
+            return reject();
+        }
+        let (secret, public) = digits.split_at(SECRET_BYTES * 2);
+        let secret: [u8; SECRET_BYTES] = unhex(secret)?;
+        let public: [u8; PUBLIC_BYTES] = unhex(public)?;
+        if secret.iter().all(|byte| *byte == 0) {
+            return reject();
+        }
+        Ok(Self {
+            secret: Zeroizing::new(secret),
+            public,
+        })
     }
 
     /// The text form that goes after `#` in the invitation URL.
     #[must_use]
     pub fn fragment(&self) -> Zeroizing<String> {
-        Zeroizing::new(format!("{PREFIX}{}", hex(&*self.0)))
+        Zeroizing::new(format!(
+            "{PREFIX}{}{}",
+            hex(&*self.secret),
+            hex(&self.public)
+        ))
     }
 
-    /// Lookup id the host stores. Independent of the redemption secret.
+    /// Lookup id the host stores. Independent of every secret.
     #[must_use]
     pub fn id(&self) -> LinkId {
-        LinkId(hex(&derive(&self.0, "id")))
+        LinkId(hex(&derive(&self.secret, "id")))
     }
 
     /// What the issuer's device registers with the host.
@@ -111,7 +190,8 @@ impl Token {
     pub fn registration(&self) -> Registration {
         Registration {
             id: self.id(),
-            verifier: self.presentation().verifier(),
+            verifier: hash("cvch.redeem.verifier.v3", &derive(&self.secret, "redeem")),
+            manage_verifier: hash("cvch.manage.verifier.v3", &derive(&self.secret, "manage")),
         }
     }
 
@@ -120,18 +200,27 @@ impl Token {
     pub fn presentation(&self) -> Presentation {
         Presentation {
             id: self.id(),
-            secret: Zeroizing::new(derive(&self.0, "redeem")),
+            secret: Zeroizing::new(derive(&self.secret, "redeem")),
+        }
+    }
+
+    /// What the issuer's device presents to the host to revoke, list or decide.
+    #[must_use]
+    pub fn manage(&self) -> Manage {
+        Manage {
+            id: self.id(),
+            secret: Zeroizing::new(derive(&self.secret, "manage")),
         }
     }
 
     /// Bond secret both devices derive at admission. The newcomer's `nonce`
-    /// reaches the issuer through the host, which cannot compute the result
-    /// without the link secret.
+    /// reaches the issuer inside the sealed notice; the host cannot compute the
+    /// result without the link secret.
     #[must_use]
     pub fn bond(&self, community: &str, member: &str, nonce: &[u8; NONCE_BYTES]) -> Bond {
-        let mut mac = <Hmac<Sha256> as hmac::digest::KeyInit>::new_from_slice(&*self.0)
+        let mut mac = <Hmac<Sha256> as hmac::digest::KeyInit>::new_from_slice(&*self.secret)
             .expect("HMAC accepts any key length");
-        mac.update(b"cvch.bond.v2\n");
+        mac.update(b"cvch.bond.v3\n");
         for part in [community.as_bytes(), member.as_bytes()] {
             mac.update(&(part.len() as u64).to_be_bytes());
             mac.update(part);
@@ -139,6 +228,124 @@ impl Token {
         mac.update(nonce);
         Bond(Zeroizing::new(mac.finalize().into_bytes().into()))
     }
+
+    /// Seal `notice` to the issuer's device. The host relays the result opaque.
+    pub fn seal(&self, community: &str, notice: &Notice) -> Result<Vec<u8>, Error> {
+        let public = <X25519HkdfSha256 as KemTrait>::PublicKey::from_bytes(&self.public)
+            .ok()
+            .ok_or(Error::Rejected)?;
+        let id = self.id();
+        let (encapped, ciphertext) = hpke::single_shot_seal::<Seal0, Kdf, Kem>(
+            &OpModeS::Base,
+            &public,
+            &notice_info(community),
+            &notice.to_bytes()?,
+            id.as_str().as_bytes(),
+        )
+        .map_err(|_| Error::Rejected)?;
+        let mut sealed = encapped.to_bytes().to_vec();
+        sealed.extend_from_slice(&ciphertext);
+        Ok(sealed)
+    }
+}
+
+type Seal0 = ChaCha20Poly1305;
+type Kdf = HkdfSha256;
+type Kem = X25519HkdfSha256;
+
+fn notice_info(community: &str) -> Vec<u8> {
+    let mut info = b"cvch.notice.v3\n".to_vec();
+    info.extend_from_slice(community.as_bytes());
+    info
+}
+
+/// What a newcomer tells the issuer's device, sealed to its key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    /// The newcomer's member pseudonym in the community.
+    pub member: String,
+    /// The newcomer device's bond contribution.
+    pub nonce: [u8; NONCE_BYTES],
+    /// The newcomer's chosen community handle, if any.
+    pub handle: Option<String>,
+}
+
+impl Notice {
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        field(&self.member)?;
+        let handle = self.handle.as_deref().unwrap_or("");
+        if handle.len() > FIELD_LIMIT {
+            return reject();
+        }
+        let mut out = vec![u8::try_from(self.member.len()).map_err(|_| Error::Rejected)?];
+        out.extend_from_slice(self.member.as_bytes());
+        out.extend_from_slice(&self.nonce);
+        out.push(u8::try_from(handle.len()).map_err(|_| Error::Rejected)?);
+        out.extend_from_slice(handle.as_bytes());
+        Ok(out)
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        let take = |at: usize, len: usize| bytes.get(at..at + len).ok_or(Error::Rejected);
+        let member_len = usize::from(*bytes.first().ok_or(Error::Rejected)?);
+        let member = std::str::from_utf8(take(1, member_len)?).map_err(|_| Error::Rejected)?;
+        field(member)?;
+        let nonce: [u8; NONCE_BYTES] = take(1 + member_len, NONCE_BYTES)?
+            .try_into()
+            .map_err(|_| Error::Rejected)?;
+        let at = 1 + member_len + NONCE_BYTES;
+        let handle_len = usize::from(*bytes.get(at).ok_or(Error::Rejected)?);
+        let handle = std::str::from_utf8(take(at + 1, handle_len)?).map_err(|_| Error::Rejected)?;
+        if bytes.len() != at + 1 + handle_len {
+            return reject();
+        }
+        Ok(Self {
+            member: member.to_owned(),
+            nonce,
+            handle: (!handle.is_empty()).then(|| handle.to_owned()),
+        })
+    }
+
+    /// Open a notice the host relayed, on the issuer's device. Refuses a notice
+    /// sealed for another link or community.
+    pub fn open(
+        sealed: &[u8],
+        secret: &IssuerSecret,
+        community: &str,
+        link: &LinkId,
+    ) -> Result<Self, Error> {
+        let private =
+            <Kem as KemTrait>::PrivateKey::from_bytes(&secret.0).map_err(|_| Error::Rejected)?;
+        let split = <Kem as KemTrait>::EncappedKey::size();
+        if sealed.len() <= split {
+            return reject();
+        }
+        let encapped = <Kem as KemTrait>::EncappedKey::from_bytes(&sealed[..split])
+            .ok()
+            .ok_or(Error::Rejected)?;
+        let plain = hpke::single_shot_open::<Seal0, Kdf, Kem>(
+            &OpModeR::Base,
+            &private,
+            &encapped,
+            &notice_info(community),
+            &sealed[split..],
+            link.as_str().as_bytes(),
+        )
+        .map_err(|_| Error::Rejected)?;
+        Self::from_bytes(&plain)
+    }
+}
+
+/// Canonical statement the issuer's device signs in visible mode for the
+/// newcomer's profile: "vouched for by <handle>" in this community.
+#[must_use]
+pub fn endorsement_bytes(community: &str, vouchee: &str, sponsor_handle: &str) -> Vec<u8> {
+    let mut out = b"cvch.endorsement.v3\n".to_vec();
+    for part in [community, vouchee, sponsor_handle] {
+        out.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        out.extend_from_slice(part.as_bytes());
+    }
+    out
 }
 
 /// Bond secret shared by sponsor and vouchee devices; kept in vault custody.
@@ -185,7 +392,7 @@ impl LinkId {
     #[must_use]
     pub fn claim(&self, member: &str) -> String {
         let mut h = Sha256::new();
-        h.update(b"cvch.claim.v2\n");
+        h.update(b"cvch.claim.v3\n");
         h.update(self.0.as_bytes());
         h.update([0]);
         h.update(member.as_bytes());
@@ -193,47 +400,63 @@ impl LinkId {
     }
 }
 
-/// What a newcomer sends: the lookup id and the redemption secret.
-pub struct Presentation {
-    id: LinkId,
-    secret: Zeroizing<[u8; 32]>,
+/// A secret presented to the host together with the link id.
+macro_rules! presented {
+    ($name:ident, $what:literal, $domain:literal) => {
+        #[doc = $what]
+        pub struct $name {
+            id: LinkId,
+            secret: Zeroizing<[u8; 32]>,
+        }
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+        impl $name {
+            /// Lookup id.
+            #[must_use]
+            pub fn id(&self) -> &LinkId {
+                &self.id
+            }
+            /// Hex wire form of the secret.
+            #[must_use]
+            pub fn secret_hex(&self) -> Zeroizing<String> {
+                Zeroizing::new(hex(&*self.secret))
+            }
+            /// Rebuild from the wire fields; the secret must be 64 lowercase hex digits.
+            pub fn from_wire(id: &str, secret_hex: &str) -> Result<Self, Error> {
+                Ok(Self {
+                    id: LinkId::parse(id)?,
+                    secret: Zeroizing::new(unhex(secret_hex)?),
+                })
+            }
+            fn verifier(&self) -> String {
+                hash($domain, &self.secret)
+            }
+        }
+    };
 }
 
-impl std::fmt::Debug for Presentation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Presentation(..)")
-    }
-}
-
-impl Presentation {
-    /// Lookup id.
-    #[must_use]
-    pub fn id(&self) -> &LinkId {
-        &self.id
-    }
-    /// Hex wire form of the redemption secret.
-    #[must_use]
-    pub fn secret_hex(&self) -> Zeroizing<String> {
-        Zeroizing::new(hex(&*self.secret))
-    }
-    /// Rebuild from the wire fields; the secret must be 64 lowercase hex digits.
-    pub fn from_wire(id: &str, secret_hex: &str) -> Result<Self, Error> {
-        Ok(Self {
-            id: LinkId::parse(id)?,
-            secret: Zeroizing::new(unhex(secret_hex)?),
-        })
-    }
-    fn verifier(&self) -> String {
-        verifier_of(&self.secret)
-    }
-}
+presented!(
+    Presentation,
+    "What a newcomer presents: the lookup id and the redemption secret.",
+    "cvch.redeem.verifier.v3"
+);
+presented!(
+    Manage,
+    "What the issuer's device presents to revoke, list or decide.",
+    "cvch.manage.verifier.v3"
+);
 
 /// What the issuer's device registers with the host: the lookup id and the
-/// hash of the redemption secret. The host never learns the secrets.
+/// hashes of the redemption and management secrets. The host never learns the
+/// secrets, the issuer or the bond.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registration {
     id: LinkId,
     verifier: String,
+    manage_verifier: String,
 }
 
 impl Registration {
@@ -247,20 +470,19 @@ impl Registration {
     pub fn verifier(&self) -> &str {
         &self.verifier
     }
-    /// Strict parse of the wire fields (both 64 lowercase hex digits).
-    pub fn from_wire(id: &str, verifier: &str) -> Result<Self, Error> {
+    /// Hex hash of the management secret.
+    #[must_use]
+    pub fn manage_verifier(&self) -> &str {
+        &self.manage_verifier
+    }
+    /// Strict parse of the wire fields (each 64 lowercase hex digits).
+    pub fn from_wire(id: &str, verifier: &str, manage_verifier: &str) -> Result<Self, Error> {
         Ok(Self {
             id: LinkId::parse(id)?,
             verifier: hex(&unhex::<32>(verifier)?),
+            manage_verifier: hex(&unhex::<32>(manage_verifier)?),
         })
     }
-}
-
-fn verifier_of(secret: &[u8; 32]) -> String {
-    let mut h = Sha256::new();
-    h.update(b"cvch.link.verifier.v2\n");
-    h.update(secret);
-    hex(&h.finalize())
 }
 
 /// Wire form of a redemption, sent by the newcomer's device.
@@ -270,8 +492,8 @@ pub struct Request {
     pub id: String,
     /// Redemption secret, 64 hex digits.
     pub secret: String,
-    /// The device's bond contribution, 32 hex digits.
-    pub nonce: String,
+    /// Sealed notice for the issuer's device, lowercase hex. Opaque to the host.
+    pub notice: String,
 }
 
 impl std::fmt::Debug for Request {
@@ -281,21 +503,29 @@ impl std::fmt::Debug for Request {
 }
 
 impl Request {
-    /// Build the request for `token` with a fresh `nonce`.
-    #[must_use]
-    pub fn new(token: &Token, nonce: &[u8; NONCE_BYTES]) -> Self {
+    /// Build the request for `token`, sealing `notice` to the issuer's device.
+    pub fn new(token: &Token, community: &str, notice: &Notice) -> Result<Self, Error> {
         let presentation = token.presentation();
-        Self {
+        Ok(Self {
             id: presentation.id.0.clone(),
             secret: presentation.secret_hex().to_string(),
-            nonce: hex(nonce),
-        }
+            notice: hex(&token.seal(community, notice)?),
+        })
     }
     /// Strictly parse the request into its checked parts.
-    pub fn parts(&self) -> Result<(Presentation, [u8; NONCE_BYTES]), Error> {
+    pub fn parts(&self) -> Result<(Presentation, String), Error> {
         let presentation = Presentation::from_wire(&self.id, &self.secret)?;
-        let nonce = unhex(&self.nonce)?;
-        Ok((presentation, nonce))
+        if self.notice.is_empty()
+            || self.notice.len() > MAXIMUM_NOTICE * 2
+            || !self.notice.len().is_multiple_of(2)
+            || !self
+                .notice
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return reject();
+        }
+        Ok((presentation, self.notice.clone()))
     }
 }
 
@@ -360,10 +590,8 @@ impl Options {
 pub struct Entry {
     /// Applicant's member id in the community.
     pub member: String,
-    /// The newcomer device's bond contribution, hex.
-    pub nonce: String,
-    /// Sponsor's community handle, recorded only when visibility was on at admission.
-    pub sponsor: Option<String>,
+    /// Sealed notice for the issuer's device, lowercase hex. Opaque.
+    pub notice: String,
 }
 
 /// Result of presenting a link.
@@ -378,14 +606,28 @@ pub enum Outcome {
     Known,
 }
 
-/// Link record held by the host.
+/// What the issuer's device reads back from the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    /// Applicants waiting for sign-off.
+    pub waiting: Vec<Entry>,
+    /// Completed admissions.
+    pub admitted: Vec<Entry>,
+    /// Whether the link was revoked.
+    pub revoked: bool,
+    /// Exclusive end of validity, unix seconds.
+    pub expires_at: u64,
+    /// The options set at issuance.
+    pub options: Options,
+}
+
+/// Link record held by the host. It holds no issuer.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Link {
     id: LinkId,
     verifier: String,
+    manage_verifier: String,
     community: String,
-    issuer: String,
-    handle: Option<String>,
     options: Options,
     issued_at: u64,
     revoked: bool,
@@ -398,23 +640,16 @@ impl Link {
     pub fn issue(
         registration: &Registration,
         community: &str,
-        issuer: &str,
-        handle: Option<&str>,
         options: Options,
         now: u64,
     ) -> Result<Self, Error> {
         field(community)?;
-        field(issuer)?;
-        if let Some(handle) = handle {
-            field(handle)?;
-        }
         now.checked_add(options.valid_for).ok_or(Error::Rejected)?;
         Ok(Self {
             id: registration.id.clone(),
             verifier: registration.verifier.clone(),
+            manage_verifier: registration.manage_verifier.clone(),
             community: community.to_owned(),
-            issuer: issuer.to_owned(),
-            handle: handle.map(str::to_owned),
             options,
             issued_at: now,
             revoked: false,
@@ -433,45 +668,20 @@ impl Link {
     pub fn community(&self) -> &str {
         &self.community
     }
-    /// Issuing member.
-    #[must_use]
-    pub fn issuer(&self) -> &str {
-        &self.issuer
-    }
-    /// The issuer's community handle, kept for the visibility rule.
-    #[must_use]
-    pub fn handle(&self) -> Option<&str> {
-        self.handle.as_deref()
-    }
     /// Options set at issuance.
     #[must_use]
     pub fn options(&self) -> &Options {
         &self.options
-    }
-    /// Issuance time, unix seconds.
-    #[must_use]
-    pub fn issued_at(&self) -> u64 {
-        self.issued_at
     }
     /// Exclusive end of validity, unix seconds.
     #[must_use]
     pub fn expires_at(&self) -> u64 {
         self.issued_at.saturating_add(self.options.valid_for)
     }
-    /// Whether the issuer revoked it.
+    /// Whether it was revoked.
     #[must_use]
     pub fn revoked(&self) -> bool {
         self.revoked
-    }
-    /// Applicants waiting for sign-off.
-    #[must_use]
-    pub fn waiting(&self) -> &[Entry] {
-        &self.waiting
-    }
-    /// Completed admissions.
-    #[must_use]
-    pub fn admitted(&self) -> &[Entry] {
-        &self.admitted
     }
     /// Uses still free: not admitted and not held by a waiting applicant.
     #[must_use]
@@ -490,17 +700,22 @@ impl Link {
         Ok(())
     }
 
-    /// Present the link as `member`. Without sign-off the person is admitted at
-    /// once and the use is taken; with sign-off a slot is held and the use is
-    /// taken only at [`Link::decide`]. Presenting again while waiting changes
-    /// nothing. The issuer's handle is recorded with the admission only when
-    /// `sponsor_visible` (the visibility setting is on right now).
+    fn authorize(&self, manage: &Manage) -> Result<(), Error> {
+        if manage.id != self.id || manage.verifier() != self.manage_verifier {
+            return reject();
+        }
+        Ok(())
+    }
+
+    /// Present the link as `member` with the sealed `notice`. Without sign-off
+    /// the person is admitted at once and the use is taken; with sign-off a
+    /// slot is held and the use is taken only at [`Link::decide`]. Presenting
+    /// again while waiting changes nothing.
     pub fn apply(
         &mut self,
         presentation: &Presentation,
         member: &str,
-        nonce: &[u8; NONCE_BYTES],
-        sponsor_visible: bool,
+        notice: &str,
         now: u64,
     ) -> Result<Outcome, Error> {
         field(member)?;
@@ -508,7 +723,7 @@ impl Link {
         if self.admitted.iter().any(|entry| entry.member == member) {
             return Ok(Outcome::Known);
         }
-        if self.revoked || now >= self.expires_at() || member == self.issuer {
+        if self.revoked || now >= self.expires_at() {
             return reject();
         }
         if self.options.signoff && self.waiting.iter().any(|entry| entry.member == member) {
@@ -519,8 +734,7 @@ impl Link {
         }
         let entry = Entry {
             member: member.to_owned(),
-            nonce: hex(nonce),
-            sponsor: self.handle.clone().filter(|_| sponsor_visible),
+            notice: notice.to_owned(),
         };
         if self.options.signoff {
             self.waiting.push(entry);
@@ -531,58 +745,46 @@ impl Link {
         }
     }
 
-    /// The issuer confirms or declines a waiting applicant. Confirming takes
-    /// the use and returns the admission entry; declining releases the slot and
-    /// takes nothing. A revoked link has no waiting applicants left.
-    pub fn decide(
-        &mut self,
-        by: &str,
-        member: &str,
-        confirm: bool,
-    ) -> Result<Option<Entry>, Error> {
-        if by != self.issuer {
-            return reject();
-        }
+    /// The issuer's device confirms or declines a waiting applicant. Confirming
+    /// takes the use; declining releases the slot and takes nothing.
+    pub fn decide(&mut self, manage: &Manage, member: &str, confirm: bool) -> Result<bool, Error> {
+        self.authorize(manage)?;
         let at = self
             .waiting
             .iter()
             .position(|entry| entry.member == member)
             .ok_or(Error::Rejected)?;
         let entry = self.waiting.remove(at);
-        if !confirm {
-            return Ok(None);
+        if confirm {
+            self.admitted.push(entry);
         }
-        self.admitted.push(entry.clone());
-        Ok(Some(entry))
+        Ok(confirm)
     }
 
-    /// Undo an admission whose allowance spend then failed, so no use is lost
-    /// and nobody stays admitted without a spent voucher.
-    pub fn rollback(&mut self, member: &str) {
-        self.admitted.retain(|entry| entry.member != member);
-        self.waiting.retain(|entry| entry.member != member);
+    /// The issuer's device reads the people on the link.
+    pub fn view(&self, manage: &Manage) -> Result<View, Error> {
+        self.authorize(manage)?;
+        Ok(View {
+            waiting: self.waiting.clone(),
+            admitted: self.admitted.clone(),
+            revoked: self.revoked,
+            expires_at: self.expires_at(),
+            options: self.options,
+        })
     }
 
-    /// Forget every recorded sponsor handle (the visibility setting went off).
-    pub fn clear_sponsors(&mut self) {
-        for entry in self.waiting.iter_mut().chain(self.admitted.iter_mut()) {
-            entry.sponsor = None;
-        }
-    }
-
-    /// The issuer revokes the link. Returns the released waiting applicants;
-    /// completed admissions stay. Revoking twice is harmless.
-    pub fn revoke(&mut self, by: &str) -> Result<Vec<Entry>, Error> {
-        if by != self.issuer {
-            return reject();
-        }
+    /// The issuer's device revokes the link. Returns the released waiting
+    /// applicants; completed admissions stay. Revoking twice is harmless.
+    pub fn revoke(&mut self, manage: &Manage) -> Result<Vec<Entry>, Error> {
+        self.authorize(manage)?;
         self.revoked = true;
         Ok(std::mem::take(&mut self.waiting))
     }
 }
 
 /// Host-owned atomic storage for links. The host must make `update` atomic
-/// (compare-and-swap or a transaction) and durable across restarts.
+/// (compare-and-swap or a transaction) and durable across restarts. There is
+/// deliberately no query by issuer: the host does not know one.
 pub trait LinkStore: Send + Sync {
     /// Store a new link; fails when the id exists.
     fn insert(&self, link: Link) -> impl Future<Output = Result<(), Error>> + Send;
@@ -592,10 +794,6 @@ pub trait LinkStore: Send + Sync {
         id: &LinkId,
         change: impl FnOnce(&mut Link) -> Result<R, Error> + Send,
     ) -> impl Future<Output = Result<R, Error>> + Send;
-    /// Every link a member issued, newest first.
-    fn issued_by(&self, issuer: &str) -> impl Future<Output = Result<Vec<Link>, Error>> + Send;
-    /// Forget every recorded sponsor handle in every link.
-    fn clear_sponsors(&self) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 /// Device side of a bond, for the accounting lane.
@@ -609,14 +807,17 @@ pub enum BondSide {
 
 /// Narrow port to the accounting lane (allowance, obligations, rewards).
 pub trait Allowance: Send + Sync {
-    /// Whether the member may issue or keep honouring links right now.
+    /// Whether the member may issue links right now.
+    ///
+    /// ALPHA-BLOCKER: the host calls this at creation with the authenticated
+    /// member without storing it. The accounting lane replaces it with a
+    /// zero-knowledge proof that some member of the community has allowance.
     fn can_issue(&self, member: &str) -> impl Future<Output = bool> + Send;
-    /// Take one voucher from the sponsor for an actual admission.
-    fn spend_on_admission(
-        &self,
-        sponsor: &str,
-        vouchee: &str,
-    ) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Vouchers the member may still hand out; device-checked at creation.
+    fn remaining(&self, member: &str) -> impl Future<Output = u32> + Send;
+    /// Device side: take one voucher from the sponsor for an actual admission.
+    /// A bounded overshoot from concurrent uses is accounted as permanently lost.
+    fn spend_on_admission(&self, sponsor: &str, vouchee: &str) -> impl Future<Output = ()> + Send;
     /// Called on each device once the bond secret exists.
     fn bond_established(&self, side: BondSide, bond: &Bond) -> impl Future<Output = ()> + Send;
 }
@@ -632,10 +833,6 @@ impl MemoryLinks {
 }
 
 impl LinkStore for MemoryLinks {
-    async fn clear_sponsors(&self) -> Result<(), Error> {
-        self.lock().values_mut().for_each(Link::clear_sponsors);
-        Ok(())
-    }
     async fn insert(&self, link: Link) -> Result<(), Error> {
         let mut map = self.lock();
         if map.contains_key(link.id()) {
@@ -656,22 +853,13 @@ impl LinkStore for MemoryLinks {
         *link = working;
         Ok(result)
     }
-    async fn issued_by(&self, issuer: &str) -> Result<Vec<Link>, Error> {
-        let mut links: Vec<Link> = self
-            .lock()
-            .values()
-            .filter(|link| link.issuer == issuer)
-            .cloned()
-            .collect();
-        links.sort_by_key(|link| std::cmp::Reverse(link.issued_at));
-        Ok(links)
-    }
 }
 
 /// Test allowance: each member has a fixed number of vouchers.
 #[derive(Default)]
 pub struct MemoryAllowance {
     left: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
+    lost: std::sync::Mutex<u32>,
     bonds: std::sync::Mutex<Vec<(BondSide, [u8; 32])>>,
 }
 
@@ -680,168 +868,186 @@ impl MemoryAllowance {
     pub fn grant(&self, member: &str, count: u32) {
         self.left
             .lock()
-            .expect("test store lock is never poisoned")
+            .expect("test lock is never poisoned")
             .insert(member.to_owned(), count);
     }
-    /// Vouchers `member` still has.
+    /// Admissions beyond the allowance, accounted as permanently lost.
     #[must_use]
-    pub fn left(&self, member: &str) -> u32 {
-        self.left
-            .lock()
-            .expect("test store lock is never poisoned")
-            .get(member)
-            .copied()
-            .unwrap_or(0)
+    pub fn lost(&self) -> u32 {
+        *self.lost.lock().expect("test lock is never poisoned")
     }
     /// Bonds reported so far.
     #[must_use]
     pub fn bonds(&self) -> Vec<(BondSide, [u8; 32])> {
         self.bonds
             .lock()
-            .expect("test store lock is never poisoned")
+            .expect("test lock is never poisoned")
             .clone()
+    }
+    fn count(&self, member: &str) -> u32 {
+        self.left
+            .lock()
+            .expect("test lock is never poisoned")
+            .get(member)
+            .copied()
+            .unwrap_or(0)
     }
 }
 
 impl Allowance for MemoryAllowance {
     async fn can_issue(&self, member: &str) -> bool {
-        self.left(member) > 0
+        self.count(member) > 0
     }
-    async fn spend_on_admission(&self, sponsor: &str, _vouchee: &str) -> Result<(), Error> {
-        let mut left = self.left.lock().expect("test store lock is never poisoned");
+    async fn remaining(&self, member: &str) -> u32 {
+        self.count(member)
+    }
+    async fn spend_on_admission(&self, sponsor: &str, _vouchee: &str) {
+        let mut left = self.left.lock().expect("test lock is never poisoned");
         match left.get_mut(sponsor) {
-            Some(count) if *count > 0 => {
-                *count -= 1;
-                Ok(())
-            }
-            _ => reject(),
+            Some(count) if *count > 0 => *count -= 1,
+            _ => *self.lost.lock().expect("test lock is never poisoned") += 1,
         }
     }
     async fn bond_established(&self, side: BondSide, bond: &Bond) {
         self.bonds
             .lock()
-            .expect("test store lock is never poisoned")
+            .expect("test lock is never poisoned")
             .push((side, *bond.as_bytes()));
     }
 }
 
-/// Server-side flows over a store and an allowance. Holds no state of its own.
+/// Host-side flows over a store. Holds no state of its own.
 pub struct Vouching<'a, S, A> {
     /// Link storage.
     pub store: &'a S,
-    /// Accounting port.
+    /// Accounting port (used only to authorise creation).
     pub allowance: &'a A,
 }
 
 impl<S: LinkStore, A: Allowance> Vouching<'_, S, A> {
-    /// Create a link for `issuer`. Refused when the issuer may not issue now.
+    /// Create a link for the authenticated member `by`, who is not stored.
     /// Spends nothing.
     pub async fn create(
         &self,
         registration: &Registration,
         community: &str,
-        issuer: &str,
-        handle: Option<&str>,
+        by: &str,
         options: Options,
         now: u64,
     ) -> Result<LinkId, Error> {
-        if !self.allowance.can_issue(issuer).await {
+        if !self.allowance.can_issue(by).await {
             return reject();
         }
-        let link = Link::issue(registration, community, issuer, handle, options, now)?;
+        let link = Link::issue(registration, community, options, now)?;
         let id = link.id().clone();
         self.store.insert(link).await?;
         Ok(id)
     }
 
-    /// A newcomer presents the link. `sponsor_visible` is called with the issuer
-    /// only after the presentation is known good and says whether the issuer's
-    /// handle may be recorded (the visibility setting is on).
+    /// A newcomer presents the link with the sealed notice.
     pub async fn redeem(
         &self,
         presentation: &Presentation,
         community: &str,
         member: &str,
-        nonce: &[u8; NONCE_BYTES],
-        sponsor_visible: impl FnOnce(&str) -> bool + Send,
+        notice: &str,
         now: u64,
     ) -> Result<Outcome, Error> {
-        let issuer = self
-            .store
+        self.store
             .update(presentation.id(), |link| {
                 if link.community() != community {
                     return reject();
                 }
-                link.verify(presentation)?;
-                Ok(link.issuer().to_owned())
+                link.apply(presentation, member, notice, now)
             })
-            .await?;
-        let visible = sponsor_visible(&issuer);
-        let outcome = self
-            .store
-            .update(presentation.id(), |link| {
-                link.apply(presentation, member, nonce, visible, now)
-            })
-            .await?;
-        match outcome {
-            Outcome::Admitted => self.spend(presentation.id(), &issuer, member).await?,
-            Outcome::Waiting if !self.allowance.can_issue(&issuer).await => {
-                self.undo(presentation.id(), member).await?;
-                return reject();
-            }
-            Outcome::Waiting | Outcome::Known => {}
-        }
-        Ok(outcome)
+            .await
     }
 
-    /// The issuer confirms or declines a waiting applicant. Returns whether the
-    /// person was admitted.
+    /// The issuer's device confirms or declines a waiting applicant. Returns
+    /// whether the person was admitted.
     pub async fn decide(
         &self,
-        id: &LinkId,
-        issuer: &str,
+        manage: &Manage,
         member: &str,
         confirm: bool,
     ) -> Result<bool, Error> {
-        if confirm && !self.allowance.can_issue(issuer).await {
-            return reject();
-        }
-        let entry = self
-            .store
-            .update(id, |link| link.decide(issuer, member, confirm))
-            .await?;
-        if entry.is_some() {
-            self.spend(id, issuer, member).await?;
-        }
-        Ok(entry.is_some())
+        self.store
+            .update(manage.id(), |link| link.decide(manage, member, confirm))
+            .await
     }
 
-    /// The issuer revokes a link; returns the applicants released from the lobby.
-    pub async fn revoke(&self, id: &LinkId, issuer: &str) -> Result<Vec<String>, Error> {
-        let released = self.store.update(id, |link| link.revoke(issuer)).await?;
+    /// The issuer's device reads its link.
+    pub async fn view(&self, manage: &Manage) -> Result<View, Error> {
+        self.store
+            .update(manage.id(), |link| link.view(manage))
+            .await
+    }
+
+    /// The issuer's device revokes a link; returns the released applicants.
+    pub async fn revoke(&self, manage: &Manage) -> Result<Vec<String>, Error> {
+        let released = self
+            .store
+            .update(manage.id(), |link| link.revoke(manage))
+            .await?;
         Ok(released.into_iter().map(|entry| entry.member).collect())
     }
+}
 
-    async fn spend(&self, id: &LinkId, sponsor: &str, vouchee: &str) -> Result<(), Error> {
-        if self
-            .allowance
-            .spend_on_admission(sponsor, vouchee)
-            .await
-            .is_err()
+/// Issuer-device flows over the accounting port.
+pub struct Sponsor<'a, A> {
+    /// Accounting port.
+    pub allowance: &'a A,
+}
+
+impl<A: Allowance> Sponsor<'_, A> {
+    /// Check, on the device, that `member` may issue a link with `options`:
+    /// uses must not exceed the remaining allowance.
+    pub async fn may_create(&self, member: &str, options: &Options) -> Result<(), Error> {
+        if !self.allowance.can_issue(member).await
+            || options.uses() > self.allowance.remaining(member).await
         {
-            self.undo(id, vouchee).await?;
             return reject();
         }
         Ok(())
     }
 
-    async fn undo(&self, id: &LinkId, member: &str) -> Result<(), Error> {
-        let member = member.to_owned();
-        self.store
-            .update(id, move |link| {
-                link.rollback(&member);
-                Ok(())
-            })
-            .await
+    /// Whether the device should revoke its open links: the allowance is gone.
+    pub async fn should_revoke(&self, member: &str) -> bool {
+        self.allowance.remaining(member).await == 0
     }
+
+    /// An admission was completed (no sign-off, or confirmed): open the sealed
+    /// notice, record the spend, derive and report the bond.
+    pub async fn admitted(
+        &self,
+        token: &Token,
+        secret: &IssuerSecret,
+        community: &str,
+        sponsor: &str,
+        sealed_hex: &str,
+    ) -> Result<(Notice, Bond), Error> {
+        let sealed = hex::decode(sealed_hex).map_err(|_| Error::Rejected)?;
+        let notice = Notice::open(&sealed, secret, community, &token.id())?;
+        self.allowance
+            .spend_on_admission(sponsor, &notice.member)
+            .await;
+        let bond = token.bond(community, &notice.member, &notice.nonce);
+        self.allowance
+            .bond_established(BondSide::Sponsor, &bond)
+            .await;
+        Ok((notice, bond))
+    }
+}
+
+/// Newcomer-device flow: derive and report the bond once admitted.
+pub async fn vouchee_bond<A: Allowance>(
+    allowance: &A,
+    token: &Token,
+    community: &str,
+    member: &str,
+    nonce: &[u8; NONCE_BYTES],
+) -> Bond {
+    let bond = token.bond(community, member, nonce);
+    allowance.bond_established(BondSide::Vouchee, &bond).await;
+    bond
 }

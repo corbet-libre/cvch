@@ -13,31 +13,34 @@ admissions stay. Every refusal is the uniform `Error::Rejected`.
 ## Scope
 
 Home: `cvld` -> `cmty` -> `cgts`. The leaf provides the pure `Link` state
-machine, the `Vouching` flows, the `LinkStore` port (host-owned atomic,
-durable storage) and the `Allowance` port to the accounting lane
-(`can_issue`, `spend_on_admission`, `bond_established`). `MemoryLinks` and
-`MemoryAllowance` are real in-memory implementations for tests and
-single-process hosts; they establish no crash or multi-process safety.
+machine, the host flows (`Vouching`), the device flows (`Sponsor`), the
+`LinkStore` port (host-owned atomic, durable storage) and the `Allowance` port
+to the accounting lane (`can_issue`, `remaining`, `spend_on_admission`,
+`bond_established`). `MemoryLinks` and `MemoryAllowance` are real in-memory
+implementations for tests and single-process hosts.
 
-## Secrets
+## Privacy shape
 
-From the link secret the library derives three independent values: the lookup
-`LinkId`, the redemption secret (the host keeps only its hash, so a leaked
-store cannot redeem), and the `Bond` secret both devices derive at admission
-from the issuer's link and the newcomer's fresh nonce. The host never sees the
-link secret, so it cannot compute the bond or learn which two members share it.
+The link text carries a 256-bit secret and the issuer device's HPKE public key
+in the URL fragment; no host sees it. From the secret the library derives a
+lookup id, a redemption secret, a management secret (the host keeps only hashes
+of the last two) and the bond secret, which is never sent. The host stores no
+issuer. The newcomer's device seals (member, bond nonce, handle) to the issuer
+device with HPKE; the host relays the bytes opaque. The issuer's device opens
+the notice, records the spend and establishes the bond. In visible mode only,
+the issuer's device signs `endorsement_bytes` for the newcomer's profile.
 
 ## Sign-off
 
 Single-use links default to no sign-off, multi-use links to sign-off. For
 ordinary members this is fixed; the host passes `may_set_signoff` only for
 admins and roots. A waiting applicant holds a slot but takes no use until the
-issuer confirms.
+issuer's device confirms with its management secret.
 
 ## Dependency choices
 
-RustCrypto `sha2` and `hmac` supply the derivations, `hex` the strict text
-form and `zeroize` wipes secrets. No local cryptographic primitives. See
+RustCrypto `sha2` and `hmac` supply the derivations, `hpke` (RFC 9180) seals the
+notices, `hex` the strict text form and `zeroize` wipes secrets. No local cryptographic primitives. See
 [the contract](docs/CONTRACT.md).
 
 ## Continuous verification

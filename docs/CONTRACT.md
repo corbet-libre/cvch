@@ -8,21 +8,25 @@ secret and cannot derive the bond.
 
 ## Rules
 
-* Issuing spends nothing and is refused when the issuer's `can_issue` is false.
-* Presenting a link checks the id and redemption secret, community, expiry,
-  revocation, remaining free uses and that the applicant is not the issuer.
-  Without sign-off the applicant is admitted and one use is taken; with
-  sign-off a slot is held and nothing is taken until the issuer confirms.
-* A decline releases the slot and takes nothing. Revoking releases every
-  waiting applicant and stops the link; completed admissions stay and the
-  admitted person may present again (outcome `Known`) without a further use.
-* The use is taken from the allowance at admission through
-  `spend_on_admission`; if that fails the admission is undone.
-* Sign-off is fixed by use count (`default_signoff`) unless the host passes
-  `may_set_signoff` (admins and roots).
-* The sponsor's community handle is stored on an admission only when the host
-  supplies it, that is, when the visibility setting is on at that moment.
-* Every failure is `Error::Rejected`, with no detail about which check failed.
+* The host record holds the lookup id, hashes of the redemption and management
+  secrets, community, options, revocation flag, waiting and admitted people
+  with their opaque sealed notices. It stores no issuer, link secret, public
+  key or bond.
+* Creation is authorised through `Allowance::can_issue` for the authenticated
+  member, who is not stored. ALPHA-BLOCKER: the accounting lane replaces this
+  with a zero-knowledge proof that some member has allowance.
+* On the device, uses must not exceed the remaining allowance, and the device
+  revokes its open links when the allowance reaches zero. A bounded overshoot
+  from concurrent uses is counted as permanently lost, never refused.
+* Presenting a link checks id and redemption secret, community, expiry,
+  revocation and free uses. Without sign-off the applicant is admitted; with
+  sign-off a slot is held and nothing is taken until the issuer's device
+  confirms.
+* A decline releases the slot and takes nothing. Revoking releases waiting
+  applicants; completed admissions stay and the admitted person may present
+  again (outcome `Known`).
+* Sign-off is fixed by use count unless the host passes `may_set_signoff`.
+* Every failure is `Error::Rejected`.
 
 ## Ownership and proof limits
 
