@@ -49,7 +49,11 @@ pub const MAXIMUM_DURATION: u64 = 366 * 86_400;
 /// Bytes of the fresh value the newcomer's device contributes to the bond.
 pub const NONCE_BYTES: usize = 16;
 /// Longest sealed notice the host relays, in bytes.
-pub const MAXIMUM_NOTICE: usize = 1024;
+pub const MAXIMUM_NOTICE: usize = 8192;
+/// Longest single-use key package a notice may carry, in bytes.
+pub const MAXIMUM_KEY_PACKAGE: usize = 4096;
+/// Longest welcome a reply may carry, in bytes.
+pub const MAXIMUM_WELCOME: usize = 8192;
 const FIELD_LIMIT: usize = 128;
 
 fn reject<T>() -> Result<T, Error> {
@@ -295,6 +299,10 @@ pub struct Notice {
     pub nonce: [u8; NONCE_BYTES],
     /// The newcomer's chosen community handle, if any.
     pub handle: Option<String>,
+    /// A single-use key package of the newcomer's device, empty when the
+    /// newcomer offers no direct thread. The host cannot read it: it travels
+    /// only inside the sealed notice.
+    pub key_package: Vec<u8>,
 }
 
 impl Notice {
@@ -309,6 +317,12 @@ impl Notice {
         out.extend_from_slice(&self.nonce);
         out.push(u8::try_from(handle.len()).map_err(|_| Error::Rejected)?);
         out.extend_from_slice(handle.as_bytes());
+        if self.key_package.len() > MAXIMUM_KEY_PACKAGE {
+            return reject();
+        }
+        let length = u16::try_from(self.key_package.len()).map_err(|_| Error::Rejected)?;
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(&self.key_package);
         Ok(out)
     }
 
@@ -323,13 +337,17 @@ impl Notice {
         let at = 1 + member_len + NONCE_BYTES;
         let handle_len = usize::from(*bytes.get(at).ok_or(Error::Rejected)?);
         let handle = std::str::from_utf8(take(at + 1, handle_len)?).map_err(|_| Error::Rejected)?;
-        if bytes.len() != at + 1 + handle_len {
+        let at = at + 1 + handle_len;
+        let length = u16::from_be_bytes(take(at, 2)?.try_into().map_err(|_| Error::Rejected)?);
+        let length = usize::from(length);
+        if length > MAXIMUM_KEY_PACKAGE || bytes.len() != at + 2 + length {
             return reject();
         }
         Ok(Self {
             member: member.to_owned(),
             nonce,
             handle: (!handle.is_empty()).then(|| handle.to_owned()),
+            key_package: take(at + 2, length)?.to_vec(),
         })
     }
 
@@ -415,32 +433,22 @@ impl Snapshot {
     }
 }
 
-/// The sealed reply plaintext: the endorsement, optionally followed by the sponsor's
-/// credential bytes (the snapshot evidence; the receiver adds its own receipt time).
+/// The sealed reply plaintext of a sponsor who has only an endorsement and
+/// optionally the credential snapshot (no thread): a [`Reply`] without a Welcome.
 pub fn reply_bytes(endorsement: &Endorsement, credential: Option<&[u8]>) -> Result<Vec<u8>, Error> {
-    let mut out = endorsement.to_bytes()?;
-    if let Some(credential) = credential {
-        if credential.is_empty() || credential.len() > MAXIMUM_SNAPSHOT_CREDENTIAL {
-            return reject();
-        }
-        out.extend_from_slice(credential);
+    Reply {
+        endorsement: Some(endorsement.clone()),
+        credential: credential.map(<[u8]>::to_vec),
+        welcome: None,
     }
-    Ok(out)
+    .to_bytes()
 }
 
 /// Split a reply plaintext into the endorsement and the optional credential bytes.
+/// A reply without an endorsement is refused here; read [`Reply`] for the Welcome.
 pub fn parse_reply(bytes: &[u8]) -> Result<(Endorsement, Option<Vec<u8>>), Error> {
-    let length = usize::from(*bytes.first().ok_or(Error::Rejected)?);
-    let end = 1 + length + 32 + 64;
-    if bytes.len() < end {
-        return reject();
-    }
-    let endorsement = Endorsement::from_bytes(&bytes[..end])?;
-    let rest = &bytes[end..];
-    if rest.len() > MAXIMUM_SNAPSHOT_CREDENTIAL {
-        return reject();
-    }
-    Ok((endorsement, (!rest.is_empty()).then(|| rest.to_vec())))
+    let reply = Reply::from_bytes(bytes)?;
+    Ok((reply.endorsement.ok_or(Error::Rejected)?, reply.credential))
 }
 
 /// Bond secret shared by sponsor and vouchee devices; kept in vault custody.
@@ -466,7 +474,7 @@ impl Bond {
 }
 
 /// Largest sealed reply the host relays, in bytes.
-pub const MAXIMUM_REPLY: usize = 4096;
+pub const MAXIMUM_REPLY: usize = 16384;
 
 const REPLY_INFO: &[u8] = b"cvch.reply.v3";
 
@@ -521,6 +529,94 @@ impl Bond {
             link.as_str().as_bytes(),
         )
         .map_err(|_| Error::Rejected)
+    }
+}
+
+const REPLY_VERSION: u8 = 3;
+const REPLY_ENDORSEMENT: u8 = 1;
+const REPLY_WELCOME: u8 = 2;
+const REPLY_CREDENTIAL: u8 = 4;
+
+/// What the sponsor's device leaves for the newcomer, sealed with the bond:
+/// the signed endorsement (visible mode) and the Welcome of the direct thread
+/// the sponsor created for the newcomer's key package. A later reply replaces an
+/// earlier one, so a reply always carries everything the sponsor has to say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    /// "Vouched for by <handle>", when the link is visible.
+    pub endorsement: Option<Endorsement>,
+    /// The sponsor's signed community credential (lineage evidence, see [`Snapshot`]).
+    pub credential: Option<Vec<u8>>,
+    /// The Welcome of the direct thread, when the newcomer offered a key package.
+    pub welcome: Option<Vec<u8>>,
+}
+
+impl Reply {
+    /// Wire form: version, flags, then each present part with a 16-bit length.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        let mut flags = 0;
+        let mut body = Vec::new();
+        if let Some(endorsement) = &self.endorsement {
+            flags |= REPLY_ENDORSEMENT;
+            let bytes = endorsement.to_bytes()?;
+            body.extend_from_slice(&u16::try_from(bytes.len()).map_err(|_| Error::Rejected)?.to_be_bytes());
+            body.extend_from_slice(&bytes);
+        }
+        if let Some(credential) = &self.credential {
+            if credential.is_empty() || credential.len() > MAXIMUM_SNAPSHOT_CREDENTIAL {
+                return reject();
+            }
+            flags |= REPLY_CREDENTIAL;
+            body.extend_from_slice(&u16::try_from(credential.len()).map_err(|_| Error::Rejected)?.to_be_bytes());
+            body.extend_from_slice(credential);
+        }
+        if let Some(welcome) = &self.welcome {
+            if welcome.is_empty() || welcome.len() > MAXIMUM_WELCOME {
+                return reject();
+            }
+            flags |= REPLY_WELCOME;
+            body.extend_from_slice(&u16::try_from(welcome.len()).map_err(|_| Error::Rejected)?.to_be_bytes());
+            body.extend_from_slice(welcome);
+        }
+        if flags == 0 {
+            return reject();
+        }
+        let mut out = vec![REPLY_VERSION, flags];
+        out.extend_from_slice(&body);
+        Ok(out)
+    }
+
+    /// Strict parse of the wire form.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        let (version, flags, mut rest) = match bytes {
+            [version, flags, rest @ ..] => (*version, *flags, rest),
+            _ => return reject(),
+        };
+        if version != REPLY_VERSION || flags == 0 || flags & !(REPLY_ENDORSEMENT | REPLY_CREDENTIAL | REPLY_WELCOME) != 0 {
+            return reject();
+        }
+        let mut part = |present: bool| -> Result<Option<Vec<u8>>, Error> {
+            if !present {
+                return Ok(None);
+            }
+            let (head, tail) = rest.split_at_checked(2).ok_or(Error::Rejected)?;
+            let length = usize::from(u16::from_be_bytes([head[0], head[1]]));
+            let (value, tail) = tail.split_at_checked(length).ok_or(Error::Rejected)?;
+            rest = tail;
+            Ok(Some(value.to_vec()))
+        };
+        let endorsement = part(flags & REPLY_ENDORSEMENT != 0)?
+            .map(|bytes| Endorsement::from_bytes(&bytes))
+            .transpose()?;
+        let credential = part(flags & REPLY_CREDENTIAL != 0)?;
+        let welcome = part(flags & REPLY_WELCOME != 0)?;
+        if !rest.is_empty()
+            || credential.as_ref().is_some_and(|c| c.is_empty() || c.len() > MAXIMUM_SNAPSHOT_CREDENTIAL)
+            || welcome.as_ref().is_some_and(|w| w.is_empty() || w.len() > MAXIMUM_WELCOME)
+        {
+            return reject();
+        }
+        Ok(Self { endorsement, credential, welcome })
     }
 }
 

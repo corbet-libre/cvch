@@ -43,6 +43,7 @@ fn notice(member: &str) -> Notice {
         member: member.into(),
         nonce: NONCE,
         handle: Some("@newcomer".into()),
+        key_package: vec![9; 40],
     }
 }
 
@@ -185,7 +186,7 @@ test!(notice_is_sealed_to_the_issuer_and_bound_to_the_link {
 });
 
 test!(notice_encoding_is_strict {
-    let plain = Notice { member: "m".into(), nonce: NONCE, handle: None };
+    let plain = Notice { member: "m".into(), nonce: NONCE, handle: None, key_package: vec![] };
     let bytes = plain.to_bytes().unwrap();
     assert_eq!(Notice::from_bytes(&bytes).unwrap(), plain);
     let with = notice("alice");
@@ -201,6 +202,10 @@ test!(notice_encoding_is_strict {
         [&[0u8][..], &NONCE, &[0]].concat(),
         [&[1u8][..], b"m", &NONCE, &[3], b"a"].concat(),
         [&[1u8][..], b"m", &NONCE, &[1], &[0xff]].concat(),
+        // key package length missing, longer than the bytes, or over the limit
+        [&[1u8][..], b"m", &NONCE, &[0]].concat(),
+        [&[1u8][..], b"m", &NONCE, &[0], &[0, 5, 1]].concat(),
+        [&[1u8][..], b"m", &NONCE, &[0], &[0xff, 0xff]].concat(),
     ] {
         assert!(Notice::from_bytes(&bad).is_err(), "{bad:?}");
     }
@@ -512,6 +517,44 @@ fn signed(community: &str, vouchee: &str, handle: &str) -> Endorsement {
     Endorsement::new(handle, key.verifying_key().to_bytes(), signature.to_bytes()).unwrap()
 }
 
+test!(a_notice_carries_a_bounded_key_package {
+    let mut notice = Notice { member: "m".into(), nonce: NONCE, handle: None, key_package: vec![7; MAXIMUM_KEY_PACKAGE] };
+    assert_eq!(Notice::from_bytes(&notice.to_bytes().unwrap()).unwrap(), notice);
+    notice.key_package.push(1);
+    assert!(notice.to_bytes().is_err());
+});
+
+test!(a_reply_carries_the_endorsement_and_the_welcome_strictly {
+    let endorsement = signed("c", "m", "@sponsor");
+    for reply in [
+        Reply { endorsement: Some(endorsement.clone()), credential: None, welcome: None },
+        Reply { endorsement: None, credential: Some(vec![6; 2000]), welcome: Some(vec![4; 3000]) },
+        Reply { endorsement: Some(endorsement.clone()), credential: Some(vec![6; MAXIMUM_SNAPSHOT_CREDENTIAL]), welcome: Some(vec![5; MAXIMUM_WELCOME]) },
+    ] {
+        assert_eq!(Reply::from_bytes(&reply.to_bytes().unwrap()).unwrap(), reply);
+    }
+    assert!(Reply { endorsement: None, credential: None, welcome: None }.to_bytes().is_err());
+    assert!(Reply { endorsement: None, credential: None, welcome: Some(vec![]) }.to_bytes().is_err());
+    assert!(Reply { endorsement: None, credential: Some(vec![]), welcome: Some(vec![1; 3]) }.to_bytes().is_err());
+    assert!(Reply { endorsement: None, credential: Some(vec![1; MAXIMUM_SNAPSHOT_CREDENTIAL + 1]), welcome: None }.to_bytes().is_err());
+    assert!(Reply { endorsement: None, credential: None, welcome: Some(vec![1; MAXIMUM_WELCOME + 1]) }.to_bytes().is_err());
+    let good = Reply { endorsement: Some(endorsement), credential: None, welcome: Some(vec![1; 9]) }.to_bytes().unwrap();
+    for bad in [
+        vec![],
+        vec![3],
+        vec![2, 2, 0, 1, 1],
+        vec![3, 0],
+        vec![3, 8, 0, 1, 1],
+        vec![3, 2, 0, 5, 1],
+        vec![3, 2, 0, 0],
+        [&good[..], &[0]].concat(),
+        good[..good.len() - 1].to_vec(),
+        good[..5].to_vec(),
+    ] {
+        assert!(Reply::from_bytes(&bad).is_err(), "{bad:?}");
+    }
+});
+
 test!(an_endorsement_round_trips_and_binds_community_and_vouchee {
     let endorsement = signed("c", "m", "@sponsor");
     let again = Endorsement::from_bytes(&endorsement.to_bytes().unwrap()).unwrap();
@@ -549,7 +592,7 @@ test!(replies_are_left_for_admitted_people_and_read_with_the_redemption_secret {
     let t = token(6);
     let reg = t.registration();
     let mut link = Link::issue(&reg, COMMUNITY, options(1, Some(false)), NOW).unwrap();
-    let notice = Notice { member: "m".into(), nonce: NONCE, handle: None };
+    let notice = Notice { member: "m".into(), nonce: NONCE, handle: None, key_package: vec![] };
     let req = Request::new(&t, &notice).unwrap();
     let (presentation, sealed) = req.parts().unwrap();
     link.apply(&presentation, "m", &sealed, NOW).unwrap();
@@ -576,7 +619,7 @@ test!(the_host_relays_a_sealed_endorsement_it_cannot_read {
     let v = Vouching { store: &store, allowance: &allowance };
     let t = token(30);
     block(v.create(&t.registration(), COMMUNITY, "sponsor", options(1, Some(false)), NOW)).unwrap();
-    let notice = Notice { member: "m".into(), nonce: NONCE, handle: None };
+    let notice = Notice { member: "m".into(), nonce: NONCE, handle: None, key_package: vec![] };
     let request = Request::new(&t, &notice).unwrap();
     let (presentation, sealed) = request.parts().unwrap();
     block(v.redeem(&presentation, COMMUNITY, "m", &sealed, NOW)).unwrap();
