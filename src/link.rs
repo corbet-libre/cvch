@@ -370,6 +370,79 @@ pub fn endorsement_bytes(community: &str, vouchee: &str, sponsor_handle: &str) -
     out
 }
 
+/// Largest credential a lineage snapshot may carry.
+pub const MAXIMUM_SNAPSHOT_CREDENTIAL: usize = 2048;
+
+/// The sponsor's community credential as the newcomer received it, with the time the
+/// newcomer's device received it. It is evidence for a later reader: the signed
+/// credential names the sponsor's handle and the devices the community certified, so
+/// once the sponsor has left it still proves which devices were the sponsor's. A reader
+/// must verify it against the community's key ring AT `received_at` before trusting it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The sponsor's signed community credential (COSE).
+    pub credential: Vec<u8>,
+    /// Unix seconds when the newcomer's device received it.
+    pub received_at: u64,
+}
+
+impl Snapshot {
+    /// Wire form: received-at (u64 BE), credential length (u16 BE), credential.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        if self.credential.is_empty() || self.credential.len() > MAXIMUM_SNAPSHOT_CREDENTIAL {
+            return reject();
+        }
+        let mut out = self.received_at.to_be_bytes().to_vec();
+        out.extend_from_slice(&(self.credential.len() as u16).to_be_bytes());
+        out.extend_from_slice(&self.credential);
+        Ok(out)
+    }
+
+    /// Strict parse of the wire form.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() < 10 {
+            return reject();
+        }
+        let received_at = u64::from_be_bytes(bytes[..8].try_into().map_err(|_| Error::Rejected)?);
+        let length = usize::from(u16::from_be_bytes([bytes[8], bytes[9]]));
+        if length == 0 || length > MAXIMUM_SNAPSHOT_CREDENTIAL || bytes.len() != 10 + length {
+            return reject();
+        }
+        Ok(Self {
+            credential: bytes[10..].to_vec(),
+            received_at,
+        })
+    }
+}
+
+/// The sealed reply plaintext: the endorsement, optionally followed by the sponsor's
+/// credential bytes (the snapshot evidence; the receiver adds its own receipt time).
+pub fn reply_bytes(endorsement: &Endorsement, credential: Option<&[u8]>) -> Result<Vec<u8>, Error> {
+    let mut out = endorsement.to_bytes()?;
+    if let Some(credential) = credential {
+        if credential.is_empty() || credential.len() > MAXIMUM_SNAPSHOT_CREDENTIAL {
+            return reject();
+        }
+        out.extend_from_slice(credential);
+    }
+    Ok(out)
+}
+
+/// Split a reply plaintext into the endorsement and the optional credential bytes.
+pub fn parse_reply(bytes: &[u8]) -> Result<(Endorsement, Option<Vec<u8>>), Error> {
+    let length = usize::from(*bytes.first().ok_or(Error::Rejected)?);
+    let end = 1 + length + 32 + 64;
+    if bytes.len() < end {
+        return reject();
+    }
+    let endorsement = Endorsement::from_bytes(&bytes[..end])?;
+    let rest = &bytes[end..];
+    if rest.len() > MAXIMUM_SNAPSHOT_CREDENTIAL {
+        return reject();
+    }
+    Ok((endorsement, (!rest.is_empty()).then(|| rest.to_vec())))
+}
+
 /// Bond secret shared by sponsor and vouchee devices; kept in vault custody.
 pub struct Bond(Zeroizing<[u8; 32]>);
 
@@ -393,7 +466,7 @@ impl Bond {
 }
 
 /// Largest sealed reply the host relays, in bytes.
-pub const MAXIMUM_REPLY: usize = 1024;
+pub const MAXIMUM_REPLY: usize = 4096;
 
 const REPLY_INFO: &[u8] = b"cvch.reply.v3";
 

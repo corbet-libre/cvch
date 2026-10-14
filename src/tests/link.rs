@@ -589,3 +589,19 @@ test!(the_host_relays_a_sealed_endorsement_it_cannot_read {
     assert_eq!(relayed, hex_reply);
     assert!(block(v.post_reply(&token(31).manage(), "m", &hex_reply)).is_err());
 });
+
+#[test]
+fn reply_carries_the_endorsement_and_optionally_the_credential() {
+    let endorsement = Endorsement::new("sponsor", [7; 32], [8; 64]).unwrap();
+    let plain = reply_bytes(&endorsement, None).unwrap();
+    assert_eq!(parse_reply(&plain).unwrap(), (endorsement.clone(), None));
+    let with = reply_bytes(&endorsement, Some(&[1, 2, 3])).unwrap();
+    assert_eq!(parse_reply(&with).unwrap(), (endorsement.clone(), Some(vec![1, 2, 3])));
+    assert!(reply_bytes(&endorsement, Some(&[])).is_err());
+    assert!(parse_reply(&with[..3]).is_err());
+    let snapshot = Snapshot { credential: vec![9; 40], received_at: 77 };
+    assert_eq!(Snapshot::from_bytes(&snapshot.to_bytes().unwrap()).unwrap(), snapshot);
+    let mut bad = snapshot.to_bytes().unwrap();
+    bad.push(0);
+    assert!(Snapshot::from_bytes(&bad).is_err());
+}
