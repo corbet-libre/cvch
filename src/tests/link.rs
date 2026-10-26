@@ -27,7 +27,12 @@ macro_rules! test {
 }
 
 fn link_keys(seed: u8) -> (Token, IssuerSecret) {
-    Token::issue([seed; SECRET_BYTES], [seed.wrapping_add(100); 32], [seed ^ 0x55; SPONSOR_BYTES]).unwrap()
+    Token::issue(
+        [seed; SECRET_BYTES],
+        [seed.wrapping_add(100); 32],
+        [seed ^ 0x55; SPONSOR_BYTES],
+    )
+    .unwrap()
 }
 
 fn token(seed: u8) -> Token {
@@ -639,11 +644,20 @@ fn reply_carries_the_endorsement_and_optionally_the_credential() {
     let plain = reply_bytes(&endorsement, None).unwrap();
     assert_eq!(parse_reply(&plain).unwrap(), (endorsement.clone(), None));
     let with = reply_bytes(&endorsement, Some(&[1, 2, 3])).unwrap();
-    assert_eq!(parse_reply(&with).unwrap(), (endorsement.clone(), Some(vec![1, 2, 3])));
+    assert_eq!(
+        parse_reply(&with).unwrap(),
+        (endorsement.clone(), Some(vec![1, 2, 3]))
+    );
     assert!(reply_bytes(&endorsement, Some(&[])).is_err());
     assert!(parse_reply(&with[..3]).is_err());
-    let snapshot = Snapshot { credential: vec![9; 40], received_at: 77 };
-    assert_eq!(Snapshot::from_bytes(&snapshot.to_bytes().unwrap()).unwrap(), snapshot);
+    let snapshot = Snapshot {
+        credential: vec![9; 40],
+        received_at: 77,
+    };
+    assert_eq!(
+        Snapshot::from_bytes(&snapshot.to_bytes().unwrap()).unwrap(),
+        snapshot
+    );
     let mut bad = snapshot.to_bytes().unwrap();
     bad.push(0);
     assert!(Snapshot::from_bytes(&bad).is_err());

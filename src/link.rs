@@ -156,7 +156,8 @@ impl Token {
         key_entropy: [u8; 32],
         sponsor: [u8; SPONSOR_BYTES],
     ) -> Result<(Self, IssuerSecret), Error> {
-        if secret.iter().all(|byte| *byte == 0) || key_entropy.iter().all(|byte| *byte == 0)
+        if secret.iter().all(|byte| *byte == 0)
+            || key_entropy.iter().all(|byte| *byte == 0)
             || sponsor.iter().all(|byte| *byte == 0)
         {
             return reject();
@@ -178,7 +179,9 @@ impl Token {
     /// public key as lowercase hex.
     pub fn parse(text: &str) -> Result<Self, Error> {
         let digits = text.strip_prefix(PREFIX).ok_or(Error::Rejected)?;
-        if digits.len() != (SECRET_BYTES + PUBLIC_BYTES + SPONSOR_BYTES) * 2 || !digits.is_char_boundary(64) {
+        if digits.len() != (SECRET_BYTES + PUBLIC_BYTES + SPONSOR_BYTES) * 2
+            || !digits.is_char_boundary(64)
+        {
             return reject();
         }
         let (secret, rest) = digits.split_at(SECRET_BYTES * 2);
@@ -559,7 +562,11 @@ impl Reply {
         if let Some(endorsement) = &self.endorsement {
             flags |= REPLY_ENDORSEMENT;
             let bytes = endorsement.to_bytes()?;
-            body.extend_from_slice(&u16::try_from(bytes.len()).map_err(|_| Error::Rejected)?.to_be_bytes());
+            body.extend_from_slice(
+                &u16::try_from(bytes.len())
+                    .map_err(|_| Error::Rejected)?
+                    .to_be_bytes(),
+            );
             body.extend_from_slice(&bytes);
         }
         if let Some(credential) = &self.credential {
@@ -567,7 +574,11 @@ impl Reply {
                 return reject();
             }
             flags |= REPLY_CREDENTIAL;
-            body.extend_from_slice(&u16::try_from(credential.len()).map_err(|_| Error::Rejected)?.to_be_bytes());
+            body.extend_from_slice(
+                &u16::try_from(credential.len())
+                    .map_err(|_| Error::Rejected)?
+                    .to_be_bytes(),
+            );
             body.extend_from_slice(credential);
         }
         if let Some(welcome) = &self.welcome {
@@ -575,7 +586,11 @@ impl Reply {
                 return reject();
             }
             flags |= REPLY_WELCOME;
-            body.extend_from_slice(&u16::try_from(welcome.len()).map_err(|_| Error::Rejected)?.to_be_bytes());
+            body.extend_from_slice(
+                &u16::try_from(welcome.len())
+                    .map_err(|_| Error::Rejected)?
+                    .to_be_bytes(),
+            );
             body.extend_from_slice(welcome);
         }
         if flags == 0 {
@@ -592,7 +607,10 @@ impl Reply {
             [version, flags, rest @ ..] => (*version, *flags, rest),
             _ => return reject(),
         };
-        if version != REPLY_VERSION || flags == 0 || flags & !(REPLY_ENDORSEMENT | REPLY_CREDENTIAL | REPLY_WELCOME) != 0 {
+        if version != REPLY_VERSION
+            || flags == 0
+            || flags & !(REPLY_ENDORSEMENT | REPLY_CREDENTIAL | REPLY_WELCOME) != 0
+        {
             return reject();
         }
         let mut part = |present: bool| -> Result<Option<Vec<u8>>, Error> {
@@ -611,12 +629,20 @@ impl Reply {
         let credential = part(flags & REPLY_CREDENTIAL != 0)?;
         let welcome = part(flags & REPLY_WELCOME != 0)?;
         if !rest.is_empty()
-            || credential.as_ref().is_some_and(|c| c.is_empty() || c.len() > MAXIMUM_SNAPSHOT_CREDENTIAL)
-            || welcome.as_ref().is_some_and(|w| w.is_empty() || w.len() > MAXIMUM_WELCOME)
+            || credential
+                .as_ref()
+                .is_some_and(|c| c.is_empty() || c.len() > MAXIMUM_SNAPSHOT_CREDENTIAL)
+            || welcome
+                .as_ref()
+                .is_some_and(|w| w.is_empty() || w.len() > MAXIMUM_WELCOME)
         {
             return reject();
         }
-        Ok(Self { endorsement, credential, welcome })
+        Ok(Self {
+            endorsement,
+            credential,
+            welcome,
+        })
     }
 }
 
