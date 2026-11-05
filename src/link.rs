@@ -1215,7 +1215,9 @@ pub struct MemoryLinks(std::sync::Mutex<std::collections::BTreeMap<LinkId, Link>
 
 impl MemoryLinks {
     fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<LinkId, Link>> {
-        self.0.lock().expect("test store lock is never poisoned")
+        self.0
+            .lock()
+            .expect("in-memory store lock is poisoned only by a panic already unwinding")
     }
 }
 
@@ -1255,26 +1257,29 @@ impl MemoryAllowance {
     pub fn grant(&self, member: &str, count: u32) {
         self.left
             .lock()
-            .expect("test lock is never poisoned")
+            .expect("in-memory store lock is poisoned only by a panic already unwinding")
             .insert(member.to_owned(), count);
     }
     /// Admissions beyond the allowance, accounted as permanently lost.
     #[must_use]
     pub fn lost(&self) -> u32 {
-        *self.lost.lock().expect("test lock is never poisoned")
+        *self
+            .lost
+            .lock()
+            .expect("in-memory store lock is poisoned only by a panic already unwinding")
     }
     /// Bonds reported so far.
     #[must_use]
     pub fn bonds(&self) -> Vec<(BondSide, [u8; 32])> {
         self.bonds
             .lock()
-            .expect("test lock is never poisoned")
+            .expect("in-memory store lock is poisoned only by a panic already unwinding")
             .clone()
     }
     fn count(&self, member: &str) -> u32 {
         self.left
             .lock()
-            .expect("test lock is never poisoned")
+            .expect("in-memory store lock is poisoned only by a panic already unwinding")
             .get(member)
             .copied()
             .unwrap_or(0)
@@ -1289,16 +1294,25 @@ impl Allowance for MemoryAllowance {
         self.count(member)
     }
     async fn spend_on_admission(&self, sponsor: &str, _vouchee: &str) {
-        let mut left = self.left.lock().expect("test lock is never poisoned");
+        let mut left = self
+            .left
+            .lock()
+            .expect("in-memory store lock is poisoned only by a panic already unwinding");
         match left.get_mut(sponsor) {
             Some(count) if *count > 0 => *count -= 1,
-            _ => *self.lost.lock().expect("test lock is never poisoned") += 1,
+            _ => {
+                *self
+                    .lost
+                    .lock()
+                    .expect("in-memory store lock is poisoned only by a panic already unwinding") +=
+                    1
+            }
         }
     }
     async fn bond_established(&self, side: BondSide, bond: &Bond) {
         self.bonds
             .lock()
-            .expect("test lock is never poisoned")
+            .expect("in-memory store lock is poisoned only by a panic already unwinding")
             .push((side, *bond.as_bytes()));
     }
 }
