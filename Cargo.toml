@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 description = "One-use member-bound voucher links for cvld/cfrm admission; the host stores no issuer"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
-repository = "https://git.corbet.ch/corbet-foss/cvch"
+repository = "https://git.corbet.ch/corbet-foss/cvch.git"
 readme = "README.md"
 include = ["Cargo.toml", "src/**", "README.md", "CHANGELOG.md", "LICENSE", "LICENSE.md", "LICENSES/LGPL-3.0-only.txt", "LICENSES/LGPL-3.0-linking-exception.txt", "LICENSES/GPL-3.0-only.txt"]
 
@@ -17,8 +17,8 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 
 [dependencies]
-csgn = { git = "https://git.corbet.ch/corbet-foss/csgn", branch = "main", default-features = false }
-cfbk = { git = "https://git.corbet.ch/corbet-foss/cfbk", branch = "main" }
+csgn = { git = "https://git.corbet.ch/corbet-libre/csgn.git", branch = "main", default-features = false }
+cfbk = { git = "https://git.corbet.ch/corbet-libre/cfbk.git", branch = "main" }
 hmac = "0.13"
 getrandom = "0.4"
 hpke = { version = "0.14", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha", "hkdfsha2"] }
@@ -31,7 +31,7 @@ sha2 = "0.11"
 ed25519-dalek = { version = "3", features = ["serde"] }
 
 [dev-dependencies]
-csgn = { git = "https://git.corbet.ch/corbet-foss/csgn", branch = "main", features = ["volatile-signer"] }
+csgn = { git = "https://git.corbet.ch/corbet-libre/csgn.git", branch = "main", features = ["volatile-signer"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
