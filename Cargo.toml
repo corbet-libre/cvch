@@ -5,7 +5,8 @@ edition = "2024"
 rust-version = "1.88"
 description = "One-use member-bound voucher links for cvld/cfrm admission; the host stores no issuer"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
-repository = "https://git.corbet.ch/corbet-libre/cvch.git"
+repository = "https://git.corbet.ch/corbet-libre/cvch"
+homepage = "https://git.corbet.ch/corbet-libre/cvch"
 readme = "README.md"
 include = ["Cargo.toml", "src/**", "README.md", "CHANGELOG.md", "LICENSE", "LICENSE.md", "LICENSES/LGPL-3.0-only.txt", "LICENSES/LGPL-3.0-linking-exception.txt", "LICENSES/GPL-3.0-only.txt"]
 
