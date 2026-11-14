@@ -9,8 +9,17 @@ actions = ["fmt", "test", "clippy"]
 # Pre-existing checks above preserved verbatim; hosted Linux gates appended below.
 [checks.verify]
 kind = "commands"
-commands = [["bash", ".ci/verify.sh"]]
-cache_tools = [["rustc", "-vV"], ["cargo", "--version"], ["python3", "--version"], ["node", "--version"], ["curl", "--version"], ["rustup", "run", "nightly", "rustc", "-vV"], ["rustup", "run", "nightly", "cargo", "llvm-cov", "--version"]]
+fleet = true
+commands = [
+  ["ccid", "first-party"],
+  ["cargo", "fmt", "--all", "--check"],
+  ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"],
+  ["cargo", "test", "--locked"],
+  ["cargo", "check", "--locked", "--target", "wasm32-unknown-unknown"],
+  ["bash", "-c", "set -euo pipefail\nPATH=\"$(ccid toolchain wasm-bindgen):$PATH\" CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test --locked --target wasm32-unknown-unknown --lib"],
+  ["ccid", "coverage", "run"],
+]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"], ["python3", "--version"], ["node", "--version"], ["rustup", "run", "nightly", "rustc", "-vV"], ["rustup", "run", "nightly", "cargo", "llvm-cov", "--version"]]
 cache_outputs = ["coverage.json", "coverage.lcov", "coverage.txt"]
 
 [render]
@@ -20,10 +29,66 @@ scheduler = "forgejo"
 runs_on = "linux"
 checks = ["verify"]
 workflow = "ci"
-command = ["bash", ".ci/run-cached.sh"]
+command = ["ccid:run-declared-checks"]
 events = ["manual"]
 
 [check_shell]
 
 [security]
 dependencies = "cargo-deny"
+
+[coverage]
+artifacts = true
+
+[runtime]
+tools = ["python3", "nodejs_24", "cargo-llvm-cov"]
+install_root = true
+
+[toolchain]
+nightly = true
+targets = ["stable:wasm32-unknown-unknown"]
+
+[[coverage.exclusions]]
+file = "src/role.rs"
+line = 178
+source = "|| payload.role != context.purpose.role()"
+reason = "The canonical-bytes comparison above rebuilds the signed payload from the payload's own purpose, and the purpose must equal the context's, so the signed role cannot differ from the purpose's role."
+evidence = "docs/COVERAGE.md#unreachable-role-verification-checks; src/tests/role.rs cases cover rejected role, issued_at and valid_until mutations through the earlier checks; every other emitted branch arm remains required."
+targets = ["native"]
+
+[coverage.exclusions.branch]
+block = 0
+id = 0
+
+[coverage.exclusions.evidence_sources]
+"src/role.rs" = "f29b01af4a8c703d41984f1090fbd0d2c255c25714da333f4a731a174dfd1915"
+
+[[coverage.exclusions]]
+file = "src/role.rs"
+line = 183
+source = "|| context.now < payload.issued_at"
+reason = "csgn KeyRing::verify rejects a time before the signed issued_at first, and the issued_at equality check above equates the signed value with the payload's."
+evidence = "docs/COVERAGE.md#unreachable-role-verification-checks; src/tests/role.rs cases cover rejected role, issued_at and valid_until mutations through the earlier checks; every other emitted branch arm remains required."
+targets = ["native"]
+
+[coverage.exclusions.branch]
+block = 0
+id = 0
+
+[coverage.exclusions.evidence_sources]
+"src/role.rs" = "f29b01af4a8c703d41984f1090fbd0d2c255c25714da333f4a731a174dfd1915"
+
+[[coverage.exclusions]]
+file = "src/role.rs"
+line = 184
+source = "|| context.now >= payload.valid_until"
+reason = "csgn KeyRing::verify rejects a time at or after the signed valid_until first, and the valid_until equality check above equates the signed value with the payload's."
+evidence = "docs/COVERAGE.md#unreachable-role-verification-checks; src/tests/role.rs cases cover rejected role, issued_at and valid_until mutations through the earlier checks; every other emitted branch arm remains required."
+targets = ["native"]
+
+[coverage.exclusions.branch]
+block = 0
+id = 0
+
+[coverage.exclusions.evidence_sources]
+"src/role.rs" = "f29b01af4a8c703d41984f1090fbd0d2c255c25714da333f4a731a174dfd1915"
