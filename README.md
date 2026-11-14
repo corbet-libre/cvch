@@ -25,7 +25,7 @@ have different semantics: implement explicit adapters rather than reinterpret
 these formats. Privacy Pass verification belongs to cpps; payment collection to
 cpmt/crpt. A catalogue candidate is not a working vendor integration.
 
-Tests live in `src/tests/` and `tests/`; see `docs/COVERAGE.md`. No live issuance,
+Tests live in `src/tests/`; see `docs/COVERAGE.md`. No live issuance,
 provider sandbox or billable operation was executed.
 
 See the [mechanism and credential catalogue](docs/PROVIDERS.md) for implemented
